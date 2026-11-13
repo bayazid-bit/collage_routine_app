@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "171055167289",
+    "project_id": "collage-routine",
+    "storage_bucket": "collage-routine.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:171055167289:android:5c81b17efde34b4892dae8",
+        "android_client_info": {
+          "package_name": "com.alientechbd.college_routine"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "171055167289-j3cfvg5ommsln981kkaljhk9kg16dud0.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.alientechbd.college_routine",
+            "certificate_hash": "954539402c25e482c4d4af99b5385beca4397815"
+          }
+        },
+        {
+          "client_id": "171055167289-s23ajf0if7mdnvhbmu0ujqem8rokro8k.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCcnXWEbxcQl5h5ycX8PZqQbedlCeCKKzA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "171055167289-s23ajf0if7mdnvhbmu0ujqem8rokro8k.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "171055167289-kjduqb333cje2gqfn4pm426lrvb9cto6.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.alientechbd.collegeRoutine"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

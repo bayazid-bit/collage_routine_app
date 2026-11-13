@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/logo.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Admin - RGC Routine</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="admin.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+  const t = localStorage.getItem("theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.theme = t;
+</script>
+</head>
+<body>
+<div id="login">
+  <div class="box">
+    <img class="logo" src="/logo.png" alt="RGC Routine">
+    <h1>RGC Routine Admin</h1>
+    <p class="muted">AlienTech BD</p>
+    <button id="loginBtn" style="width:100%;padding:12px">Sign in with Google</button>
+    <p id="loginMsg" class="err"></p>
+  </div>
+</div>
+
+<div class="shell" id="shell" hidden>
+  <aside id="side">
+    <div class="brand"><img class="logo" src="/logo.png" alt=""> RGC Routine</div>
+    <nav id="menu"></nav>
+    <div class="foot">AlienTech BD &middot; Admin</div>
+  </aside>
+  <div class="main">
+    <header class="top">
+      <button id="burger" class="ghost">&#9776;</button>
+      <h2 id="title">Dashboard</h2>
+      <button id="theme" class="ghost">Theme</button>
+      <img id="avatar" alt="" referrerpolicy="no-referrer">
+      <span id="who" class="muted"></span>
+      <button id="logout" class="ghost">Sign out</button>
+    </header>
+    <main id="view"></main>
+  </div>
+</div>
+<dialog id="dlg"></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

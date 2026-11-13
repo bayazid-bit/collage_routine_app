@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/logo.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RGC Routine - Download the app</title>
+<meta name="description" content="RGC Routine: your daily class routine, notices and personal timetable. By AlienTech BD.">
+<style>
+  :root{--bg:#f6f7fd;--card:#fff;--text:#1b1d2a;--muted:#667085;--line:#e6e8f2;--accent:#4f46e5}
+  @media(prefers-color-scheme:dark){:root{--bg:#0f1117;--card:#181b25;--text:#eceef6;--muted:#9aa1b5;--line:#272b3a;--accent:#818cf8}}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  a{color:var(--accent)}
+  .hero{background:linear-gradient(135deg,#1e3a8a,#4f46e5 60%,#7c3aed);color:#fff;padding:72px 20px 110px;text-align:center}
+  .logo{width:96px;height:96px;border-radius:26px;object-fit:cover;display:inline-block;margin-bottom:14px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+  .hero h1{margin:0;font-size:clamp(30px,6vw,46px)}
+  .hero p{max-width:560px;margin:12px auto 0;color:#dfe3ff;font-size:18px}
+  .wrap{max-width:900px;margin:-70px auto 40px;padding:0 18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:26px;box-shadow:0 10px 40px rgba(20,24,50,.1)}
+  .dl{display:flex;gap:18px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+  .btn{display:inline-block;background:var(--accent);color:#fff;padding:14px 28px;border-radius:14px;font-weight:700;text-decoration:none;font-size:17px}
+  .meta{color:var(--muted);font-size:14px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:16px;margin:24px 0}
+  .feat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px}
+  .feat .i{font-size:28px}
+  .feat h3{margin:8px 0 4px;font-size:17px}
+  .feat p{margin:0;color:var(--muted);font-size:14.5px}
+  h2{margin:34px 0 10px}
+  ol{padding-left:20px;color:var(--muted)}
+  footer{text-align:center;color:var(--muted);font-size:14px;padding:30px 18px 50px}
+  pre{white-space:pre-wrap;margin:8px 0 0;font:inherit;color:var(--muted)}
+</style>
+</head>
+<body>
+<section class="hero">
+  <img class="logo" src="/logo.png" alt="RGC Routine">
+  <h1>RGC Routine</h1>
+  <p>Your daily class routine, college notices and personal timetable. Works offline.</p>
+</section>
+
+<div class="wrap">
+  <div class="card">
+    <div class="dl">
+      <div>
+        <h2 style="margin:0">Download for Android</h2>
+        <div class="meta" id="meta">Version 1.0.0</div>
+      </div>
+      <a class="btn" id="dlbtn" href="/downloads/college-routine.apk" download>&#11015; Download APK</a>
+    </div>
+    <pre id="notes"></pre>
+  </div>
+
+  <div class="grid">
+    <div class="feat"><div class="i">&#128198;</div><h3>Today at a glance</h3><p>Opens on today's classes with time, subject, room and teacher. The running class is highlighted.</p></div>
+    <div class="feat"><div class="i">&#128246;</div><h3>Works offline</h3><p>The routine is saved on your phone and updates automatically when you are online.</p></div>
+    <div class="feat"><div class="i">&#128227;</div><h3>Instant notices</h3><p>Get college notices and surprise vacation alerts straight to your phone.</p></div>
+    <div class="feat"><div class="i">&#9997;&#65039;</div><h3>Your own classes</h3><p>Add private classes that are never overwritten by routine updates.</p></div>
+  </div>
+
+  <h2>How to install</h2>
+  <ol>
+    <li>Tap <b>Download APK</b> and open the file when it finishes.</li>
+    <li>If Android asks, allow <b>Install unknown apps</b> for your browser.</li>
+    <li>Tap <b>Install</b>, open the app and sign in with Google.</li>
+    <li>Allow location when asked. The app needs it to run.</li>
+  </ol>
+</div>
+
+<footer>
+  &copy; AlienTech BD &middot; App by Bayazid &middot; <a href="/privacy.html">Privacy Policy</a>
+</footer>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+  import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+  import { firebaseConfig } from "/config.js";
+  try {
+    const db = getFirestore(initializeApp(firebaseConfig));
+    const s = await getDoc(doc(db, "app_config", "download"));
+    if (s.exists()) {
+      const c = s.data();
+      document.getElementById("meta").textContent = "Version " + (c.version || "1.0.0") + (c.size ? " \u00b7 " + c.size : "") + " \u00b7 Android";
+      if (c.url) document.getElementById("dlbtn").href = c.url;
+      if (c.notes) document.getElementById("notes").textContent = c.notes;
+    }
+  } catch (e) { console.warn(e); }
+</script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null && request.auth.token.email == 'YOUR_ADMIN_EMAIL@gmail.com';
+    }
+
+    // Main routine and notices: signed-in users read, admin writes
+    match /routine/{id} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /notices/{id} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+
+    // User profile (name, email, photo, last seen, openCount)
+    match /users/{uid} {
+      allow create, update: if request.auth != null && request.auth.uid == uid;
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow read, write: if isAdmin();
+    }
+
+    // Each user's own private classes (admin cannot read these)
+    match /users/{uid}/my_classes/{id} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // One log entry per app open
+    match /app_opens/{id} {
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow read, write: if isAdmin();
+    }
+
+    // Total opens counter: users may only add +1
+    match /stats/app {
+      allow create: if request.auth != null && request.resource.data.totalOpens == 1;
+      allow update: if request.auth != null
+        && request.resource.data.totalOpens == resource.data.totalOpens + 1;
+      allow read, write: if isAdmin();
+    }
+
+    // App shares: one entry each time a user shares the app with a friend
+    match /shares/{id} {
+      allow create: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow read, write: if isAdmin();
+    }
+
+    // Notice "seen" pings
+    match /notice_reads/{id} {
+      allow create, update: if request.auth != null && request.resource.data.userId == request.auth.uid;
+      allow read, write: if isAdmin();
+    }
+
+    // Public download info (read by the public website, written by admin)
+    match /app_config/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
