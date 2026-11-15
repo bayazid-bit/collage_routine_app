@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, deleteDoc,
-  query, where, orderBy, limit, Timestamp, serverTimestamp, getCountFromServer }
+  query, where, orderBy, limit, Timestamp, serverTimestamp, getCountFromServer, writeBatch }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { firebaseConfig, ADMIN_EMAIL } from "/config.js";
 
@@ -35,6 +35,8 @@ const ICON = {
   opens: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
   map: '<path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
   routine: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  exams: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/>',
+  notes: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
   notices: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
   downloads: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   shares: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
@@ -43,7 +45,7 @@ const ICON = {
 const ic = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 const PAGES = [
   ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["shares", "Shares"], ["map", "Location map"],
-  ["routine", "Routine"], ["notices", "Notices"], ["downloads", "App download"], ["data", "Data editor"],
+  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["data", "Data editor"],
 ];
 $("#menu").innerHTML = PAGES.map(([k, t]) => `<a href="#/${k}" data-p="${k}">${ic(k)}<span>${t}</span></a>`).join("");
 
@@ -444,6 +446,188 @@ async function shares() {
   view.onclick = (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) location.hash = "#/user/" + tr.dataset.id; };
 }
 
+/* ---------- exam routine ---------- */
+const BN_DAYS = ["রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার"];
+const GROUP_OPTS = { all: "All classes (সব ক্লাস)", ...GROUPS };
+const dayOf = (d) => (d ? BN_DAYS[new Date(d + "T00:00:00").getDay()] : "");
+const dmy = (d) => String(d || "").split("-").reverse().join("/");
+// keep stored times in 24-hour college hours: 12:xx AM -> 12:xx, 1-6 -> PM
+const normTime = (t) => {
+  const [h, m] = String(t || "").split(":");
+  let hh = parseInt(h, 10);
+  if (isNaN(hh)) return "";
+  if (hh === 0) hh = 12; else if (hh >= 1 && hh <= 6) hh += 12;
+  return String(hh).padStart(2, "0") + ":" + (m || "00");
+};
+
+async function exams() {
+  const snap = await getDocs(collection(db, "exams"));
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const today = ymd(new Date());
+  view.innerHTML = `<div class="bar"><button id="new">+ Add exam</button>
+    <label><input type="checkbox" id="past"> Show past exams</label><span class="muted" id="cnt"></span></div><div id="out"></div>
+    <p class="muted">Students see an exam banner on the home screen only while an exam is today or coming. Past exams hide by themselves.</p>`;
+  const key = (r) => `${r.title || "Exam"}|${r.group || "all"}`;
+  const draw = () => {
+    const rows = items.filter((r) => $("#past").checked || (r.date || "") >= today)
+      .sort((a, b) => (a.date || "").localeCompare(b.date || "") || classMin(a.start) - classMin(b.start));
+    $("#cnt").textContent = `${rows.length} entries`;
+    $("#out").innerHTML = [...new Set(rows.map(key))].map((k) => {
+      const [t, g] = k.split("|");
+      const list = rows.filter((r) => key(r) === k);
+      return `<div class="card tbl-wrap"><div style="padding:6px 10px 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><h3 style="margin:0">${esc(t)}</h3><span class="pill">${esc(GROUP_OPTS[g] || g)}</span></div>
+        <table><thead><tr><th>Date</th><th>Day</th><th>Time</th><th>Subject</th><th>Room</th><th></th></tr></thead><tbody>
+        ${list.map((r) => `<tr style="${r.date < today ? "opacity:.55" : ""}"><td><b>${esc(dmy(r.date))}</b>${r.date === today ? ' <span class="pill">Today</span>' : ""}</td><td>${esc(dayOf(r.date))}</td>
+          <td>${esc(r.start)}${r.end ? "-" + esc(r.end) : ""}</td><td>${esc(r.subject)}</td><td class="muted">${esc(r.room || "")}</td>
+          <td style="text-align:right;white-space:nowrap"><button class="ghost" data-edit="${r.id}">Edit</button> <button class="danger" data-del="${r.id}">Delete</button></td></tr>`).join("")}
+        </tbody></table></div>`;
+    }).join("") || '<p class="muted">No exams to show.</p>';
+  };
+  $("#past").onchange = draw; draw();
+  const refresh = () => render(exams);
+  $("#new").onclick = () => examDialog(null, items, refresh);
+  view.onclick = async (e) => {
+    const ed = e.target.dataset.edit, del = e.target.dataset.del;
+    if (ed) examDialog(items.find((x) => x.id === ed), items, refresh);
+    if (del && confirm("Delete this exam entry?")) { await deleteDoc(doc(db, "exams", del)); refresh(); }
+  };
+}
+
+function examDialog(r, items, done, preset) {
+  const v = r || preset || { group: "all", date: ymd(new Date()) };
+  const titles = [...new Set(items.map((x) => x.title).filter(Boolean))];
+  openDlg(`<h3>${r ? "Edit exam" : "Add exam"}</h3>
+    <input id="x-title" list="x-titles" placeholder="Exam name, e.g. Half-yearly Exam 2026" value="${esc(v.title || "")}">
+    <datalist id="x-titles">${titles.map((t) => `<option value="${esc(t)}">`).join("")}</datalist>
+    <select id="x-group">${Object.entries(GROUP_OPTS).map(([k, t]) => `<option value="${k}" ${k === v.group ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+    <div class="form"><label>Date <input type="date" id="x-date" value="${esc(v.date || "")}"></label>
+      <label>Start <input type="time" id="x-start" value="${esc(v.start || "")}"></label>
+      <label>End (optional) <input type="time" id="x-end" value="${esc(v.end || "")}"></label></div><br>
+    <input id="x-subject" placeholder="Subject" value="${esc(v.subject || "")}">
+    <input id="x-room" placeholder="Room / hall (optional)" value="${esc(v.room || "")}">
+    <p class="muted" id="x-day"></p><div id="emsg" class="err"></div>
+    <div class="row"><button id="save">Save</button>${r ? "" : '<button class="ghost" id="next">Save &amp; add next</button>'}<button class="ghost" id="cancel">Cancel</button></div>`);
+  const showDay = () => { $("#x-day").textContent = $("#x-date").value ? "Day: " + dayOf($("#x-date").value) : ""; };
+  $("#x-date").onchange = showDay; showDay();
+  $("#cancel").onclick = () => dlg.close();
+  const save = async (again) => {
+    const data = { title: $("#x-title").value.trim(), group: $("#x-group").value, date: $("#x-date").value,
+      start: normTime($("#x-start").value), end: $("#x-end").value ? normTime($("#x-end").value) : "",
+      subject: $("#x-subject").value.trim(), room: $("#x-room").value.trim() };
+    if (!data.title || !data.date || !data.start || !data.subject) { $("#emsg").textContent = "Enter exam name, date, start time and subject."; return; }
+    try {
+      if (r) await setDoc(doc(db, "exams", r.id), data); else await addDoc(collection(db, "exams"), data);
+      if (again) {
+        items.push({ ...data });
+        const d = new Date(data.date + "T00:00:00");
+        do { d.setDate(d.getDate() + 1); } while (d.getDay() === 5 || d.getDay() === 6); // skip Friday and Saturday
+        done();
+        examDialog(null, items, done, { ...data, date: ymd(d), subject: "" });
+      } else { dlg.close(); done(); }
+    } catch (e) { $("#emsg").textContent = "Save failed: " + e.code; }
+  };
+  $("#save").onclick = () => save(false);
+  if (!r) $("#next").onclick = () => save(true);
+}
+
+/* ---------- class notes (pictures) ---------- */
+async function shrink(file, maxSide, quality, maxChars) {
+  const bmp = await createImageBitmap(file);
+  let side = maxSide, q = quality, out = "";
+  for (let i = 0; i < 8; i++) {
+    const sc = Math.min(1, side / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(bmp.width * sc)); c.height = Math.max(1, Math.round(bmp.height * sc));
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+    out = c.toDataURL("image/jpeg", q);
+    if (out.length <= maxChars) break;
+    q = Math.max(.4, q - .08); side = Math.round(side * .85);
+  }
+  return out;
+}
+
+async function notes() {
+  const snap = await getDocs(query(collection(db, "class_notes"), orderBy("createdAt", "desc"), limit(300)));
+  const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const rep = {};
+  try {
+    (await getDocs(query(collection(db, "note_reports"), limit(1000)))).docs.forEach((d) => { const n = d.data().noteId; rep[n] = (rep[n] || 0) + 1; });
+  } catch (e) { /* rules not published yet */ }
+  const opts = (sel) => Object.entries(GROUP_OPTS).map(([k, t]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${esc(t)}</option>`).join("");
+  view.innerHTML = `<div class="card"><h3>Send class notes (pictures)</h3>
+      <div class="form"><select id="n-group">${opts("12-science")}</select><label>Date <input type="date" id="n-date" value="${ymd(new Date())}"></label></div><br>
+      <input id="n-title" placeholder="Title, e.g. Physics - Chapter 3 (optional)" style="width:100%;margin-bottom:10px">
+      <input type="file" id="n-files" accept="image/*" multiple>
+      <div id="n-prev" class="thumbs" style="margin-top:10px"></div>
+      <div class="row"><button id="n-up">Upload</button></div><p id="n-msg" class="muted"></p>
+      <p class="muted">Pictures are compressed automatically. Students can open and download them in the app.</p></div>
+    <div class="bar"><select id="n-filter"><option value="">All classes</option>${opts("")}</select><span class="muted" id="n-count"></span><button class="ghost" id="n-old">Delete old notes</button></div>
+    <div id="n-list"></div>`;
+  $("#n-files").onchange = () => {
+    $("#n-prev").innerHTML = [...$("#n-files").files].map((f) => `<div class="thumb"><img src="${URL.createObjectURL(f)}" alt=""><div class="meta">${esc(f.name)}</div></div>`).join("");
+  };
+  const drawList = () => {
+    const f = $("#n-filter").value;
+    const rows = items.filter((n) => !f || n.group === f)
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+    $("#n-count").textContent = `${rows.length} pictures`;
+    $("#n-list").innerHTML = `<div class="thumbs">${rows.map((n) => `<div class="thumb">
+        <img data-open="${n.id}" src="${n.thumb || ""}" alt="">
+        <div class="meta"><b>${esc(n.title || "(no title)")}</b><br>${esc(dmy(n.date))} &middot; ${esc(GROUP_OPTS[n.group] || n.group)}<br>by ${esc(n.uid ? (n.by || "student") : "Admin")} ${rep[n.id] ? `<span class="pill" style="background:#fee2e2;color:#b91c1c">&#9873; ${rep[n.id]} reported</span>` : ""}<br>
+        <button class="danger" style="padding:4px 10px;margin-top:6px" data-del="${n.id}">Delete</button></div></div>`).join("")}</div>`
+      || "";
+    if (!rows.length) $("#n-list").innerHTML = '<p class="muted">No pictures yet.</p>';
+  };
+  $("#n-filter").onchange = drawList; drawList();
+  $("#n-old").onclick = async () => {
+    const days = parseInt(prompt("Delete ALL notes older than how many days?", "30"), 10);
+    if (!days || days < 1) return;
+    const cutoff = ymd(new Date(Date.now() - days * 864e5));
+    const old = items.filter((n) => (n.date || "") < cutoff);
+    if (!old.length) { alert("Nothing older than " + days + " days."); return; }
+    if (!confirm(`Delete ${old.length} pictures dated before ${dmy(cutoff)}? This cannot be undone.`)) return;
+    for (let i = 0; i < old.length; i += 200) {
+      const b = writeBatch(db);
+      old.slice(i, i + 200).forEach((n) => { b.delete(doc(db, "class_notes", n.id)); b.delete(doc(db, "class_note_images", n.id)); });
+      await b.commit();
+    }
+    render(notes);
+  };
+  $("#n-up").onclick = async () => {
+    const files = [...$("#n-files").files];
+    if (!files.length) { $("#n-msg").textContent = "Choose one or more pictures first."; return; }
+    const group = $("#n-group").value, date = $("#n-date").value, title = $("#n-title").value.trim();
+    if (!date) { $("#n-msg").textContent = "Choose a date."; return; }
+    $("#n-up").disabled = true; let ok = 0;
+    for (const f of files) {
+      $("#n-msg").textContent = `Uploading ${ok + 1} of ${files.length}...`;
+      try {
+        const full = await shrink(f, 1600, .72, 880000);
+        const thumb = await shrink(f, 360, .6, 60000);
+        const ref = doc(collection(db, "class_notes"));
+        const b = writeBatch(db);
+        b.set(ref, { group, date, title, thumb, createdAt: serverTimestamp(), by: auth.currentUser.email });
+        b.set(doc(db, "class_note_images", ref.id), { data: full });
+        await b.commit(); ok++;
+      } catch (e) { $("#n-msg").textContent = "Upload failed: " + (e.code || e.message); $("#n-up").disabled = false; return; }
+    }
+    render(notes);
+  };
+  view.onclick = async (e) => {
+    const open = e.target.dataset.open, del = e.target.dataset.del;
+    if (open) {
+      const s2 = await getDoc(doc(db, "class_note_images", open));
+      const src = s2.exists() ? s2.data().data : "";
+      openDlg(`<img src="${src}" style="max-width:100%;border-radius:10px"><div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="class-note.jpg" href="${src}">Download</a><button class="ghost" id="cancel">Close</button></div>`);
+      $("#cancel").onclick = () => dlg.close();
+    }
+    if (del && confirm("Delete this picture?")) {
+      const b = writeBatch(db); b.delete(doc(db, "class_notes", del)); b.delete(doc(db, "class_note_images", del));
+      await b.commit(); render(notes);
+    }
+  };
+}
+
 /* ---------- notices ---------- */
 async function notices() {
   const [ns, rs] = await Promise.all([
@@ -501,7 +685,7 @@ cd website &amp;&amp; firebase deploy --only hosting</pre>
 }
 
 /* ---------- raw data editor ---------- */
-const COLS = ["routine", "notices", "users", "app_opens", "shares", "notice_reads", "stats", "app_config"];
+const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "notice_reads", "stats", "app_config"];
 async function data(arg) {
   const col = COLS.includes(arg) ? arg : "routine";
   const q = col === "app_opens" ? query(collection(db, col), orderBy("time", "desc"), limit(200)) : query(collection(db, col), limit(200));
@@ -539,4 +723,4 @@ function editDoc(col, id, obj, done) {
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, notices, downloads, data };
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data };
