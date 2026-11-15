@@ -638,6 +638,7 @@ async function notices() {
   view.innerHTML = `<div class="card"><h3>Publish a notice (shows inside the app)</h3>
       <input id="nt" placeholder="Title, e.g. Surprise vacation" style="width:100%;margin-bottom:10px">
       <textarea id="nb" rows="3" placeholder="Message"></textarea>
+      <input id="nl" placeholder="Optional link (https://...) - opens when the student taps the notice" style="width:100%;margin-top:10px">
       <div class="row"><button id="pub">Publish notice</button></div><p id="nmsg" class="err"></p>
       <p class="muted">For a push alert on closed phones, also send the same text from Firebase Console &gt; Messaging, topic <b>all</b>.</p></div>
     ${ns.docs.map((d) => {
@@ -645,12 +646,17 @@ async function notices() {
       return `<div class="card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><b>${esc(n.title)}</b><div class="muted">${fmt(n.createdAt)}</div></div>
         <div><span class="pill">Seen by ${r.length}</span> <button class="danger" data-del="${d.id}">Delete</button></div></div>
         <p>${esc(n.body)}</p>
+        ${/^https?:\/\//i.test(n.link || "") ? `<p><a href="${esc(n.link)}" target="_blank" rel="noopener">&#128279; ${esc(n.link)}</a></p>` : ""}
         ${r.length ? `<details><summary class="muted">Who saw it</summary>${r.map((x) => `<div class="muted">${esc(x.email)} - ${fmt(x.time)}${x.lat != null ? ` - <a target="_blank" rel="noopener" href="${gmap(x.lat, x.lng)}">map</a>` : ""}</div>`).join("")}</details>` : ""}</div>`;
     }).join("") || '<p class="muted">No notices yet.</p>'}`;
   $("#pub").onclick = async () => {
     const title = $("#nt").value.trim(), body = $("#nb").value.trim();
     if (!title || !body) { $("#nmsg").textContent = "Enter title and message."; return; }
-    await addDoc(collection(db, "notices"), { title, body, createdAt: serverTimestamp() });
+    let link = $("#nl").value.trim();
+    if (link && !/^https?:\/\//i.test(link)) link = "https://" + link;
+    if (link) { try { new URL(link); } catch (e) { $("#nmsg").textContent = "That link is not valid."; return; } }
+    await addDoc(collection(db, "notices"), { title, body, link, createdAt: serverTimestamp() });
+    if (link) alert("Published.\n\nFor a phone push alert with the same link: Firebase Console > Messaging > Additional options > Custom data, key: url, value:\n" + link);
     render(notices);
   };
   view.onclick = async (e) => {

@@ -181,7 +181,9 @@ class PrivacyPage extends StatelessWidget {
             'your account and can be seen only by you.\n'
             '• Sharing and class: when you share the app we record the friend name you '
             'enter, the app you used to share and the time. We also save your selected '
-            'class so it is restored when you sign in again.'),
+            'class so it is restored when you sign in again.\n'
+            '• Class notes you post: the pictures, title, date and your name. They are '
+            'visible to the students of that class and to the admin.'),
         _h('How we use it'),
         const Text('• To sign you in and keep your account secure.\n'
             '• To let the app admin know that notices were seen.\n'

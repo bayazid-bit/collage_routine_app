@@ -32,16 +32,7 @@ const kDayShortBn = {
   'Thursday': 'বৃহঃ',
 };
 
-const kWeekdays = [
-  '',
-  'Monday',
-  'Tuesday',
-  'Wednesday',
-  'Thursday',
-  'Friday',
-  'Saturday',
-  'Sunday'
-];
+const kWeekdays = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
 /// Same subject name always gets the same color (from the current theme's palette).
 Color colorFor(String s, List<Color> palette) {
@@ -81,5 +72,26 @@ String fmt12(dynamic t) {
     return '${h.toString().padLeft(2, '0')}:${p[1].padLeft(2, '0')}';
   } catch (_) {
     return '$t';
+  }
+}
+
+const kWeekdayBn = ['', 'সোমবার', 'মঙ্গলবার', 'বুধবার', 'বৃহস্পতিবার', 'শুক্রবার', 'শনিবার', 'রবিবার'];
+
+/// DateTime -> "2026-11-15"
+String ymd(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// "2026-11-15" -> "15/11/2026"
+String dmy(String s) {
+  final p = s.split('-');
+  return p.length == 3 ? '${p[2]}/${p[1]}/${p[0]}' : s;
+}
+
+/// "2026-11-15" -> weekday name in Bangla
+String dayBn(String s) {
+  try {
+    return kWeekdayBn[DateTime.parse(s).weekday];
+  } catch (_) {
+    return '';
   }
 }
