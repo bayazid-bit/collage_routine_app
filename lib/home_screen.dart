@@ -33,7 +33,8 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     SharedPreferences.getInstance().then((p) {
       final g = p.getString('group');
-      if (g != null && kGroups.containsKey(g) && mounted) setState(() => _group = g);
+      if (g != null && kGroups.containsKey(g) && mounted)
+        setState(() => _group = g);
     });
     // The class saved in the user's account wins (restores it after re-login / new phone).
     final uid = FirebaseAuth.instance.currentUser?.uid;
@@ -80,7 +81,8 @@ class _HomeScreenState extends State<HomeScreen> {
             for (final e in kGroups.entries)
               ListTile(
                 title: Text(e.value),
-                trailing: e.key == _group ? const Icon(Icons.check_circle) : null,
+                trailing:
+                    e.key == _group ? const Icon(Icons.check_circle) : null,
                 onTap: () => Navigator.pop(context, e.key),
               ),
           ],
@@ -132,7 +134,8 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
       ),
-      padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 8, 12, 18),
+      padding: EdgeInsets.fromLTRB(
+          20, MediaQuery.of(context).padding.top + 8, 12, 18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -141,7 +144,9 @@ class _HomeScreenState extends State<HomeScreen> {
               Expanded(
                 child: Text(ac.deco.isEmpty ? kCollege : '${ac.deco} $kCollege',
                     style: const TextStyle(
-                        color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w600)),
+                        color: Colors.white70,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600)),
               ),
               PopupMenuButton<AppThemeMode>(
                 tooltip: 'Theme',
@@ -169,7 +174,9 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(height: 4),
           Text('${kGroups[_group]} — ${kDayBn[_day]}',
               style: const TextStyle(
-                  color: Colors.white, fontSize: 24, fontWeight: FontWeight.w800)),
+                  color: Colors.white,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800)),
           const SizedBox(height: 2),
           Text(_day == today ? 'আজকের ক্লাস রুটিন' : 'ক্লাস রুটিন',
               style: const TextStyle(color: Colors.white70)),
@@ -179,7 +186,8 @@ class _HomeScreenState extends State<HomeScreen> {
             child: GestureDetector(
               onTap: _pickGroup,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 decoration: BoxDecoration(
                   color: Colors.white.withValues(alpha: .16),
                   borderRadius: BorderRadius.circular(16),
@@ -191,7 +199,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(kGroups[_group]!,
-                          style: const TextStyle(color: Colors.white, fontSize: 16)),
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 16)),
                     ),
                     const Icon(Icons.expand_more, color: Colors.white),
                   ],
@@ -233,7 +242,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 height: 6,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: d == today ? (sel ? indigo : Colors.white) : Colors.transparent,
+                  color: d == today
+                      ? (sel ? indigo : Colors.white)
+                      : Colors.transparent,
                 ),
               ),
             ],
@@ -265,9 +276,10 @@ class _HomeScreenState extends State<HomeScreen> {
           builder: (context, mine) {
             final items = <Map<String, dynamic>>[
               ...?snap.data?.docs.map((d) => d.data()),
-              ...?mine.data?.docs.map(
-                  (d) => <String, dynamic>{...d.data(), '_mine': true, '_id': d.id}),
-            ]..sort((a, b) => '${a['start']}'.compareTo('${b['start']}'));
+              ...?mine.data?.docs.map((d) =>
+                  <String, dynamic>{...d.data(), '_mine': true, '_id': d.id}),
+            ]..sort(
+                (a, b) => classMin(a['start']).compareTo(classMin(b['start'])));
 
             final now = DateTime.now();
             final nowMin = now.hour * 60 + now.minute;
@@ -276,7 +288,8 @@ class _HomeScreenState extends State<HomeScreen> {
             if (isToday) {
               for (var i = 0; i < items.length; i++) {
                 try {
-                  final s = toMin('${items[i]['start']}'), e = toMin('${items[i]['end']}');
+                  final s = classMin(items[i]['start']),
+                      e = classMin(items[i]['end']);
                   if (nowIdx < 0 && nowMin >= s && nowMin < e) nowIdx = i;
                   if (nextIdx < 0 && s > nowMin) nextIdx = i;
                 } catch (_) {}
@@ -297,7 +310,8 @@ class _HomeScreenState extends State<HomeScreen> {
               state = Padding(
                 padding: const EdgeInsets.all(40),
                 child: Column(children: [
-                  Icon(Icons.event_available_rounded, size: 56, color: cs.outline),
+                  Icon(Icons.event_available_rounded,
+                      size: 56, color: cs.outline),
                   const SizedBox(height: 10),
                   Text('এই দিনে কোনো ক্লাস নেই',
                       style: TextStyle(color: cs.outline, fontSize: 16)),
@@ -346,7 +360,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.fromLTRB(16, 14, 6, 14),
                   decoration: BoxDecoration(
-                    gradient: LinearGradient(colors: AppColors.of(context).notice),
+                    gradient:
+                        LinearGradient(colors: AppColors.of(context).notice),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Row(
@@ -354,7 +369,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     children: [
                       const Padding(
                         padding: EdgeInsets.only(top: 2),
-                        child: Icon(Icons.campaign_rounded, color: Colors.white),
+                        child:
+                            Icon(Icons.campaign_rounded, color: Colors.white),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -400,10 +416,13 @@ class _ClassCard extends StatelessWidget {
 
   Widget _pill(String text, Color c) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-        decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(20)),
+        decoration:
+            BoxDecoration(color: c, borderRadius: BorderRadius.circular(20)),
         child: Text(text,
             style: const TextStyle(
-                color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.bold)),
       );
 
   Widget _meta(IconData i, String t, Color c) => Row(
@@ -458,18 +477,21 @@ class _ClassCard extends StatelessWidget {
                         const SizedBox(width: 6),
                         Text('${fmt12(d['start'])}-${fmt12(d['end'])}',
                             style: TextStyle(
-                                color: muted, fontWeight: FontWeight.bold, fontSize: 14)),
+                                color: muted,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14)),
                         if (mine)
                           Container(
                             margin: const EdgeInsets.only(left: 8),
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               border: Border.all(color: cs.primary),
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Text('আমার',
-                                style: TextStyle(color: cs.primary, fontSize: 11)),
+                                style:
+                                    TextStyle(color: cs.primary, fontSize: 11)),
                           ),
                         const Spacer(),
                         if (isNow)
@@ -480,12 +502,15 @@ class _ClassCard extends StatelessWidget {
                       const SizedBox(height: 8),
                       Text(subject,
                           style: TextStyle(
-                              fontSize: 20, fontWeight: FontWeight.w800, color: color)),
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                              color: color)),
                       if (room.isNotEmpty || teacher.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         Wrap(spacing: 16, runSpacing: 6, children: [
                           if (room.isNotEmpty)
-                            _meta(Icons.meeting_room_outlined, 'কক্ষ $room', muted),
+                            _meta(Icons.meeting_room_outlined, 'কক্ষ $room',
+                                muted),
                           if (teacher.isNotEmpty)
                             _meta(Icons.person_outline, teacher, muted),
                         ]),
@@ -550,7 +575,8 @@ class _ClassFormState extends State<_ClassForm> {
   Future<void> _pick(bool start) async {
     final t = await showTimePicker(
       context: context,
-      initialTime: (start ? _start : _end) ?? const TimeOfDay(hour: 9, minute: 0),
+      initialTime:
+          (start ? _start : _end) ?? const TimeOfDay(hour: 9, minute: 0),
     );
     if (t != null) setState(() => start ? _start = t : _end = t);
   }
@@ -558,7 +584,10 @@ class _ClassFormState extends State<_ClassForm> {
   CollectionReference<Map<String, dynamic>>? get _col {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return null;
-    return FirebaseFirestore.instance.collection('users').doc(uid).collection('my_classes');
+    return FirebaseFirestore.instance
+        .collection('users')
+        .doc(uid)
+        .collection('my_classes');
   }
 
   void _save() {
@@ -596,8 +625,12 @@ class _ClassFormState extends State<_ClassForm> {
       builder: (ctx) => AlertDialog(
         title: const Text('ক্লাসটি মুছে ফেলবেন?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('না')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('হ্যাঁ')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('না')),
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('হ্যাঁ')),
         ],
       ),
     );
@@ -617,11 +650,14 @@ class _ClassFormState extends State<_ClassForm> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(editing ? 'ক্লাস এডিট করুন' : 'নতুন ক্লাস যোগ করুন',
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              style:
+                  const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('এই ক্লাস শুধু আপনি দেখতে পাবেন। মূল রুটিন আপডেট হলেও এটি মুছবে না।',
+          Text(
+              'এই ক্লাস শুধু আপনি দেখতে পাবেন। মূল রুটিন আপডেট হলেও এটি মুছবে না।',
               style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13)),
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  fontSize: 13)),
           const SizedBox(height: 14),
           Wrap(spacing: 8, children: [
             for (final d in kDays)
@@ -660,20 +696,23 @@ class _ClassFormState extends State<_ClassForm> {
               child: TextField(
                   controller: _room,
                   decoration: const InputDecoration(
-                      labelText: 'কক্ষ (ঐচ্ছিক)', border: OutlineInputBorder())),
+                      labelText: 'কক্ষ (ঐচ্ছিক)',
+                      border: OutlineInputBorder())),
             ),
             const SizedBox(width: 10),
             Expanded(
               child: TextField(
                   controller: _teacher,
                   decoration: const InputDecoration(
-                      labelText: 'শিক্ষক (ঐচ্ছিক)', border: OutlineInputBorder())),
+                      labelText: 'শিক্ষক (ঐচ্ছিক)',
+                      border: OutlineInputBorder())),
             ),
           ]),
           if (_err != null)
             Padding(
               padding: const EdgeInsets.only(top: 10),
-              child: Text(_err!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              child: Text(_err!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
             ),
           const SizedBox(height: 16),
           Row(children: [
@@ -682,7 +721,8 @@ class _ClassFormState extends State<_ClassForm> {
                 onPressed: _delete,
                 icon: const Icon(Icons.delete_outline),
                 label: const Text('মুছে ফেলুন'),
-                style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error),
               ),
             const Spacer(),
             FilledButton(onPressed: _save, child: const Text('সংরক্ষণ')),
@@ -711,7 +751,8 @@ class _AppDrawer extends StatelessWidget {
             accountName: Text(u?.displayName ?? 'Student'),
             accountEmail: Text(u?.email ?? ''),
             currentAccountPicture: CircleAvatar(
-              backgroundImage: u?.photoURL != null ? NetworkImage(u!.photoURL!) : null,
+              backgroundImage:
+                  u?.photoURL != null ? NetworkImage(u!.photoURL!) : null,
               child: u?.photoURL == null ? const Icon(Icons.person) : null,
             ),
           ),

@@ -3,7 +3,9 @@ import 'package:geolocator/geolocator.dart';
 import 'info_pages.dart';
 import 'services.dart';
 
-/// Blocks the app until location service and permission are on.
+/// Blocks the app until the Location PERMISSION is granted.
+/// If the phone's location switch is off, the app still opens (no redirect to settings):
+/// it shows a small hint and records opens without a location until it is turned on.
 class LocationGate extends StatefulWidget {
   final Widget child;
   const LocationGate({super.key, required this.child});
@@ -11,9 +13,10 @@ class LocationGate extends StatefulWidget {
   State<LocationGate> createState() => _LocationGateState();
 }
 
-class _LocationGateState extends State<LocationGate> with WidgetsBindingObserver {
+class _LocationGateState extends State<LocationGate>
+    with WidgetsBindingObserver {
   bool? _ok;
-  bool _serviceOff = false, _forever = false, _synced = false;
+  bool _forever = false, _synced = false, _hinted = false;
 
   @override
   void initState() {
@@ -34,25 +37,34 @@ class _LocationGateState extends State<LocationGate> with WidgetsBindingObserver
   }
 
   Future<void> _check() async {
-    final svc = await Geolocator.isLocationServiceEnabled();
+    final svcOn = await Geolocator.isLocationServiceEnabled();
     final p = await Geolocator.checkPermission();
-    final ok = svc && (p == LocationPermission.whileInUse || p == LocationPermission.always);
+    final ok =
+        p == LocationPermission.whileInUse || p == LocationPermission.always;
     if (!mounted) return;
     setState(() {
       _ok = ok;
-      _serviceOff = !svc;
       _forever = p == LocationPermission.deniedForever;
     });
     if (ok && !_synced) {
       _synced = true;
       recordAppOpen();
     }
+    if (ok && !svcOn && !_hinted) {
+      _hinted = true;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        duration: const Duration(seconds: 10),
+        content: const Text(
+            'Location is turned off on your phone. Turn it on so the app can record your location.'),
+        action: SnackBarAction(
+            label: 'Turn on',
+            onPressed: () => Geolocator.openLocationSettings()),
+      ));
+    }
   }
 
   Future<void> _allow() async {
-    if (_serviceOff) {
-      await Geolocator.openLocationSettings();
-    } else if (_forever) {
+    if (_forever) {
       await Geolocator.openAppSettings();
     } else {
       await Geolocator.requestPermission();
@@ -68,11 +80,6 @@ class _LocationGateState extends State<LocationGate> with WidgetsBindingObserver
     if (_ok == true) return widget.child;
 
     final cs = Theme.of(context).colorScheme;
-    final label = _serviceOff
-        ? 'Turn on location'
-        : _forever
-            ? 'Open app settings'
-            : 'Allow location';
     return Scaffold(
       body: SafeArea(
         child: Padding(
@@ -82,34 +89,36 @@ class _LocationGateState extends State<LocationGate> with WidgetsBindingObserver
               const Spacer(),
               Container(
                 padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
-                child: Icon(Icons.location_on_rounded, size: 56, color: cs.primary),
+                decoration: BoxDecoration(
+                    color: cs.primaryContainer, shape: BoxShape.circle),
+                child: Icon(Icons.location_on_rounded,
+                    size: 56, color: cs.primary),
               ),
               const SizedBox(height: 24),
-              const Text('Location access is required',
+              const Text('Location permission is required',
                   style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
               const SizedBox(height: 12),
               Text(
-                _serviceOff
-                    ? 'Your phone\'s location is turned off. Please turn it on to continue.'
-                    : _forever
-                        ? 'Location permission was blocked. Open app settings and allow Location.'
-                        : 'This app records your approximate (coarse) location when you open it and when you read a notice. It is used only to improve the app in the future and is not sold or shared with advertisers.',
+                _forever
+                    ? 'Location permission was blocked. Open app settings and allow Location.'
+                    : 'This app records your approximate (coarse) location when you open it and when you read a notice. It is used only to improve the app in the future and is not sold or shared with advertisers.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
+                  style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 16)),
                   onPressed: _allow,
-                  child: Text(label),
+                  child:
+                      Text(_forever ? 'Open app settings' : 'Allow location'),
                 ),
               ),
               const Spacer(),
               TextButton(
-                onPressed: () => Navigator.of(context)
-                    .push(MaterialPageRoute(builder: (_) => const PrivacyPage())),
+                onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const PrivacyPage())),
                 child: const Text('Read the Privacy Policy'),
               ),
             ],

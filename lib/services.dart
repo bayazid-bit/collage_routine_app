@@ -3,6 +3,21 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Best-effort coarse location. Returns null when location is off or unavailable;
+/// callers must work without it.
+Future<Position?> _bestPosition() async {
+  try {
+    return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low, timeLimit: Duration(seconds: 8)));
+  } catch (_) {}
+  try {
+    return await Geolocator.getLastKnownPosition();
+  } catch (_) {
+    return null;
+  }
+}
+
 class Dismissed {
   static const _k = 'dismissed_notices';
   static Future<Set<String>> load() async =>
@@ -26,12 +41,9 @@ Future<void> recordNoticeRead(String noticeId) async {
       p = await Geolocator.requestPermission();
     }
     if (p == LocationPermission.always || p == LocationPermission.whileInUse) {
-      final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.low,
-              timeLimit: Duration(seconds: 8)));
-      lat = pos.latitude;
-      lng = pos.longitude;
+      final pos = await _bestPosition();
+      lat = pos?.latitude;
+      lng = pos?.longitude;
     }
   } catch (_) {}
   FirebaseFirestore.instance
@@ -57,14 +69,8 @@ Future<void> recordAppOpen() async {
   if (u == null) return;
   final db = FirebaseFirestore.instance;
 
-  double? lat, lng;
-  try {
-    final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.low, timeLimit: Duration(seconds: 8)));
-    lat = pos.latitude;
-    lng = pos.longitude;
-  } catch (_) {}
+  final pos = await _bestPosition();
+  final lat = pos?.latitude, lng = pos?.longitude;
 
   db.collection('users').doc(u.uid).set({
     'name': u.displayName,
@@ -85,6 +91,8 @@ Future<void> recordAppOpen() async {
     'lng': lng,
   });
 
-  db.collection('stats').doc('app').set(
-      {'totalOpens': FieldValue.increment(1)}, SetOptions(merge: true));
+  db
+      .collection('stats')
+      .doc('app')
+      .set({'totalOpens': FieldValue.increment(1)}, SetOptions(merge: true));
 }

@@ -19,6 +19,14 @@ const view = $("#view");
 const dlg = $("#dlg");
 const gmap = (lat, lng) => `https://www.google.com/maps?q=${lat},${lng}`;
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+// minutes since midnight; accepts "9:30", "09.30", "13:30". Hours 1-6 count as PM (college hours).
+const classMin = (t) => {
+  const m = String(t || "").trim().replace(".", ":").split(":");
+  let h = parseInt(m[0], 10); const mi = parseInt(m[1], 10);
+  if (isNaN(h) || isNaN(mi)) return 9999;
+  if (h >= 1 && h <= 6) h += 12;
+  return h * 60 + mi;
+};
 const byTimeDesc = (a, b) => (b.time?.seconds || 0) - (a.time?.seconds || 0);
 
 const ICON = {
@@ -375,7 +383,7 @@ async function routine(arg) {
   view.innerHTML = `<div class="bar"><select id="g">${Object.entries(GROUPS).map(([k, v]) => `<option value="${k}" ${k === group ? "selected" : ""}>${v}</option>`).join("")}</select>
     <button id="new">+ Add class</button><span class="muted">${items.length} classes</span></div>
     ${DAYS.map((d) => {
-      const list = items.filter((r) => r.day === d).sort((a, b) => (a.start || "").localeCompare(b.start || ""));
+      const list = items.filter((r) => r.day === d).sort((a, b) => classMin(a.start) - classMin(b.start));
       return `<div class="card tbl-wrap"><div class="day" style="padding:6px 10px 0">${d}</div><table><tbody>
         ${list.map((r) => `<tr><td style="width:130px"><b>${esc(r.start)}-${esc(r.end)}</b></td><td>${esc(r.subject)}</td><td class="muted">Room ${esc(r.room || "-")}</td><td class="muted">${esc(r.teacher || "")}</td>
           <td style="text-align:right;white-space:nowrap"><button class="ghost" data-edit="${r.id}">Edit</button> <button class="danger" data-del="${r.id}">Delete</button></td></tr>`).join("") || '<tr><td class="muted">No classes.</td></tr>'}

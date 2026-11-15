@@ -32,7 +32,16 @@ const kDayShortBn = {
   'Thursday': 'বৃহঃ',
 };
 
-const kWeekdays = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const kWeekdays = [
+  '',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday'
+];
 
 /// Same subject name always gets the same color (from the current theme's palette).
 Color colorFor(String s, List<Color> palette) {
@@ -47,6 +56,20 @@ Color colorFor(String s, List<Color> palette) {
 int toMin(String t) {
   final p = t.replaceAll('.', ':').split(':');
   return int.parse(p[0]) * 60 + int.parse(p[1]);
+}
+
+/// Minutes since midnight, used for sorting and the "running now" check.
+/// Accepts "9:30", "09.30", "13:30". College hours: 1-6 count as PM, so "01.30" = 13:30.
+int classMin(dynamic t) {
+  try {
+    final p = '$t'.trim().replaceAll('.', ':').split(':');
+    var h = int.parse(p[0]);
+    final m = int.parse(p[1]);
+    if (h >= 1 && h <= 6) h += 12;
+    return h * 60 + m;
+  } catch (_) {
+    return 24 * 60 + 59; // unreadable time goes last
+  }
 }
 
 /// "13:30" -> "01:30" (12-hour, no AM/PM, like a school timetable)
