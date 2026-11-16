@@ -12,6 +12,7 @@ import 'notes_page.dart';
 import 'services.dart';
 import 'share_gate.dart';
 import 'theme.dart';
+import 'analytics.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -29,6 +30,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    Analytics.track('view_home');
     final t = kWeekdays[DateTime.now().weekday];
     _day = kDays.contains(t) ? t : kDays.first;
     Dismissed.load().then((s) {
@@ -92,6 +94,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (g != null) {
       setState(() => _group = g);
+      Analytics.track('change_group', {'group': g});
       (await SharedPreferences.getInstance()).setString('group', g);
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid != null) {
@@ -165,7 +168,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               IconButton(
                 icon: const Icon(Icons.more_vert, color: Colors.white),
-                onPressed: () => _key.currentState?.openEndDrawer(),
+                onPressed: () {
+                  Analytics.track('open_menu');
+                  _key.currentState?.openEndDrawer();
+                },
               ),
             ],
           ),
@@ -214,7 +220,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final indigo = AppColors.of(context).chipText;
     return Expanded(
       child: GestureDetector(
-        onTap: () => setState(() => _day = d),
+        onTap: () {
+          setState(() => _day = d);
+          Analytics.track('change_day', {'day': d});
+        },
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           margin: const EdgeInsets.only(right: 8),
@@ -337,8 +346,11 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           Expanded(
             child: FilledButton.tonalIcon(
-              onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => NotesPage(group: _group))),
+              onPressed: () {
+                Analytics.track('tap_class_notes');
+                Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => NotesPage(group: _group)));
+              },
               icon: const Icon(Icons.photo_library_outlined),
               label: const Text('ক্লাস নোট'),
             ),
@@ -346,8 +358,11 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 10),
           Expanded(
             child: FilledButton.tonalIcon(
-              onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => ExamsPage(group: _group))),
+              onPressed: () {
+                Analytics.track('view_exams');
+                Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => ExamsPage(group: _group)));
+              },
               icon: const Icon(Icons.event_note_outlined),
               label: const Text('পরীক্ষার রুটিন'),
             ),
@@ -372,6 +387,7 @@ class _HomeScreenState extends State<HomeScreen> {
             for (final d in docs)
               GestureDetector(
                 onTap: () {
+                  Analytics.track('tap_notice', {'id': d.id});
                   recordNoticeRead(d.id);
                   openLink(d.data()['link']); // opens the notice's link, if it has one
                 },
@@ -422,6 +438,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         icon: const Icon(Icons.close, color: Colors.white),
                         onPressed: () async {
                           recordNoticeRead(d.id);
+                          Analytics.track('dismiss_notice', {'id': d.id});
                           await Dismissed.add(d.id);
                           setState(() => _dismissed = {..._dismissed, d.id});
                         },
@@ -633,6 +650,7 @@ class _ClassFormState extends State<_ClassForm> {
     } else {
       col.add(data);
     }
+    Analytics.track(id != null ? 'edit_class' : 'add_class');
     Navigator.pop(context);
   }
 
@@ -649,6 +667,7 @@ class _ClassFormState extends State<_ClassForm> {
     );
     if (ok != true) return;
     _col?.doc('${widget.existing?['_id']}').delete();
+    Analytics.track('delete_class');
     if (mounted) Navigator.pop(context);
   }
 
@@ -765,6 +784,7 @@ class _AppDrawer extends StatelessWidget {
             leading: const Icon(Icons.share_outlined),
             title: const Text('বন্ধুদের শেয়ার করো'),
             onTap: () async {
+              Analytics.track('tap_invite_friends');
               await shareWithFriend(context);
               if (context.mounted) Navigator.of(context).pop();
             },
@@ -787,6 +807,8 @@ class _AppDrawer extends StatelessWidget {
             title: const Text('Sign out'),
             onTap: () async {
               Navigator.of(context).pop();
+              Analytics.track('logout');
+              await Analytics.flush();
               await GoogleSignIn().signOut();
               await FirebaseAuth.instance.signOut();
             },

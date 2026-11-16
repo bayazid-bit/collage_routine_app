@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'constants.dart';
+import 'analytics.dart';
 
 /// Exam entries for this class group (plus entries for "all classes"),
 /// from today onward, sorted by date and time. Past exams disappear by themselves.
@@ -56,8 +57,11 @@ class ExamBanner extends StatelessWidget {
         final happening = list.any((e) => e['date'] == today);
         final next = happening ? list.firstWhere((e) => e['date'] == today) : list.first;
         return GestureDetector(
-          onTap: () => Navigator.of(context)
-              .push(MaterialPageRoute(builder: (_) => ExamsPage(group: group))),
+          onTap: () {
+            Analytics.track('tap_exam_banner');
+            Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => ExamsPage(group: group)));
+          },
           child: Container(
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.all(14),

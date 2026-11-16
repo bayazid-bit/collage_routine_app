@@ -2,7 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, deleteDoc,
-  query, where, orderBy, limit, Timestamp, serverTimestamp, getCountFromServer, writeBatch }
+  query, where, orderBy, limit, Timestamp, serverTimestamp, getCountFromServer, writeBatch, documentId }
   from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { firebaseConfig, ADMIN_EMAIL } from "/config.js";
 
@@ -36,6 +36,7 @@ const ICON = {
   map: '<path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
   routine: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   exams: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/>',
+  activity: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
   notes: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
   notices: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
   downloads: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
@@ -44,7 +45,7 @@ const ICON = {
 };
 const ic = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 const PAGES = [
-  ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["shares", "Shares"], ["map", "Location map"],
+  ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["activity", "Activity"], ["shares", "Shares"], ["map", "Location map"],
   ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["data", "Data editor"],
 ];
 $("#menu").innerHTML = PAGES.map(([k, t]) => `<a href="#/${k}" data-p="${k}">${ic(k)}<span>${t}</span></a>`).join("");
@@ -77,7 +78,7 @@ const fromPlain = (v) => Array.isArray(v) ? v.map(fromPlain)
 function openDlg(html) { dlg.innerHTML = `<div class="dlg-body">${html}</div>`; if (!dlg.open) dlg.showModal(); }
 dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
 
-let map = null, chart = null;
+let map = null, chart = null, charts = [];
 function addBase(m) {
   const sat = L.layerGroup([
     L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -141,6 +142,7 @@ function nav() {
   $("#side").classList.remove("open");
   if (map) { map.remove(); map = null; }
   if (chart) { chart.destroy(); chart = null; }
+  charts.forEach((c) => c.destroy()); charts = [];
   view.onclick = null;
   view.innerHTML = '<div class="loading">Loading...</div>';
   render(() => routes[page](arg));
@@ -151,7 +153,7 @@ async function dashboard() {
   const start = new Date(); start.setHours(0, 0, 0, 0);
   const week = new Date(start); week.setDate(week.getDate() - 6);
   const ts = (d) => Timestamp.fromDate(d);
-  const [st, uc, tc, wk, top, recent, sc] = await Promise.all([
+  const [st, uc, tc, wk, top, recent, sc, ad] = await Promise.all([
     getDoc(doc(db, "stats", "app")),
     getCountFromServer(collection(db, "users")),
     getCountFromServer(query(collection(db, "app_opens"), where("time", ">=", ts(start)))),
@@ -159,6 +161,7 @@ async function dashboard() {
     getDocs(query(collection(db, "users"), orderBy("openCount", "desc"), limit(5))),
     getDocs(query(collection(db, "app_opens"), orderBy("time", "desc"), limit(10))),
     getCountFromServer(collection(db, "shares")).catch(() => null),
+    getDoc(doc(db, "analytics_daily", ymd(new Date()))).catch(() => null),
   ]);
   const days = [], counts = {};
   for (let i = 0; i < 7; i++) { const d = new Date(week); d.setDate(week.getDate() + i); days.push(d); counts[d.toDateString()] = 0; }
@@ -176,6 +179,7 @@ async function dashboard() {
       ${stat("Opens today", tc.data().count, "since midnight")}
       ${stat("Active users today", todayUsers.size, "unique people")}
       ${stat("Registered users", uc.data().count, "signed in at least once")}
+      ${stat("Taps today", ad && ad.exists() ? sumEvt(ad.data().counts) : 0, "logged inside the app")}
       ${stat("Total shares", sc ? sc.data().count : "n/a", sc ? "app shared with friends" : "publish the latest firestore.rules")}
     </div>
     <div class="grid2">
@@ -218,11 +222,12 @@ async function users() {
 }
 
 async function user(uid) {
-  const [u, op, rd, sh] = await Promise.all([
+  const [u, op, rd, sh, act] = await Promise.all([
     getDoc(doc(db, "users", uid)),
     getDocs(query(collection(db, "app_opens"), where("userId", "==", uid))),
     getDocs(query(collection(db, "notice_reads"), where("userId", "==", uid))),
     getDocs(query(collection(db, "shares"), where("userId", "==", uid))),
+    getDocs(query(collection(db, "event_logs"), where(documentId(), ">=", uid + "_"), where(documentId(), "<", uid + "_\uf8ff"), limit(20))).catch(() => null),
   ]);
   const p = { id: uid, ...(u.exists() ? u.data() : {}) };
   const opens = op.docs.map((d) => d.data()).sort(byTimeDesc);
@@ -246,6 +251,10 @@ async function user(uid) {
     <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Shared the app with (${shares.length})</h3>
       <table><thead><tr><th>Friend</th><th>Via</th><th>Time</th></tr></thead><tbody>
       ${shares.map((x) => `<tr><td><b>${esc(x.friend)}</b></td><td>${esc(viaName(x.via))}</td><td>${fmt(x.time)}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">No shares yet.</td></tr>'}
+      </tbody></table></div>
+    <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Recent activity in the app</h3>
+      <table><thead><tr><th>Time</th><th>Action</th><th>Details</th></tr></thead><tbody>
+      ${flatEvents(act ? act.docs.map((d) => d.data()) : []).slice(0, 60).map((e) => `<tr><td>${esc(new Date(e.t).toLocaleString())}</td><td>${esc(evLabel(e.e))}</td><td class="muted">${esc(evDetail(e.d))}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">No activity logged yet.</td></tr>'}
       </tbody></table></div>
     <div class="card"><h3>Location history (${opens.filter((o) => o.lat != null).length} points)</h3><div id="map"></div></div>
     <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">App open history (${opens.length})</h3>
@@ -628,6 +637,108 @@ async function notes() {
   };
 }
 
+/* ---------- activity (what users tap inside the app) ---------- */
+const EVENT_LABELS = {
+  view_home: "Opened home screen", change_day: "Changed day", change_group: "Changed class", change_theme: "Changed theme",
+  open_menu: "Opened side menu", view_about_app: "Read About the app", view_about_author: "Read About the author",
+  view_privacy: "Read Privacy policy", logout: "Logged out", tap_sign_in: "Tapped Sign in", tap_allow_location: "Tapped Allow location",
+  tap_share_app: "Tapped Share app", tap_invite_friends: "Tapped Invite friends", tap_class_notes: "Tapped Class notes",
+  view_notes: "Opened Class notes", view_note_picture: "Opened a note picture", download_note: "Downloaded a note", post_note: "Posted a note",
+  report_note: "Reported a note", delete_note: "Deleted own note", view_exams: "Opened Exam routine", tap_exam_banner: "Tapped exam banner",
+  tap_notice: "Tapped a notice", dismiss_notice: "Dismissed a notice", open_link: "Opened a link", add_class: "Added own class",
+  edit_class: "Edited own class", delete_class: "Deleted own class", tap_contact: "Tapped a contact", copy_contact: "Copied a contact",
+  view_page: "Opened a page",
+};
+const evLabel = (k) => EVENT_LABELS[k] || String(k).replace(/_/g, " ");
+const evDetail = (d) => Object.entries(d || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+const sumEvt = (c) => Object.entries(c || {}).reduce((n, [k, v]) => n + (k.startsWith("evt_") ? v : 0), 0);
+const flatEvents = (docs) => docs.flatMap((d) => (d.events || []).map((e) => ({ ...e, name: d.name || d.email || "" }))).sort((a, b) => b.t - a.t);
+const PAL = ["#6366f1", "#f97316", "#10b981", "#ec4899", "#06b6d4", "#eab308", "#8b5cf6", "#ef4444", "#14b8a6", "#64748b", "#84cc16", "#f43f5e"];
+const GROUP_BY_KEY = Object.fromEntries(Object.keys(GROUPS).map((g) => ["grp_" + g.replace(/-/g, "_"), g]));
+
+function mkChart(id, type, labels, data, horizontal) {
+  const css = getComputedStyle(document.documentElement);
+  Chart.defaults.color = css.getPropertyValue("--muted").trim();
+  const round = type === "doughnut";
+  const valueAxis = { beginAtZero: true, ticks: { precision: 0 } };
+  charts.push(new Chart($(id), {
+    type,
+    data: { labels, datasets: [{ data,
+      backgroundColor: round ? PAL : (type === "line" ? "rgba(99,102,241,.15)" : "#6366f1"),
+      borderColor: type === "line" ? "#6366f1" : undefined, fill: type === "line", tension: .3, borderRadius: type === "bar" ? 6 : 0 }] },
+    options: { maintainAspectRatio: false, indexAxis: horizontal ? "y" : "x", plugins: { legend: { display: round, position: "bottom" } },
+      scales: round ? {} : (horizontal ? { x: valueAxis } : { y: valueAxis }) },
+  }));
+}
+
+async function activity(arg) {
+  const days = [7, 14, 30].includes(parseInt(arg, 10)) ? parseInt(arg, 10) : 14;
+  const end = new Date(), start = new Date(); start.setDate(end.getDate() - (days - 1));
+  const [snap, feed] = await Promise.all([
+    getDocs(query(collection(db, "analytics_daily"), where(documentId(), ">=", ymd(start)), where(documentId(), "<=", ymd(end)))),
+    getDocs(query(collection(db, "event_logs"), orderBy("time", "desc"), limit(40))),
+  ]);
+  const byDay = {};
+  snap.docs.forEach((d) => { byDay[d.id] = d.data().counts || {}; });
+  const tot = {}, perDay = [];
+  for (let i = 0; i < days; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const c = byDay[ymd(d)] || {};
+    Object.entries(c).forEach(([k, v]) => { tot[k] = (tot[k] || 0) + v; });
+    perDay.push([d.toLocaleDateString(undefined, { day: "numeric", month: "short" }), sumEvt(c)]);
+  }
+  const pick = (prefix) => Object.entries(tot).filter(([k]) => k.startsWith(prefix)).sort((a, b) => b[1] - a[1]);
+  const actions = pick("evt_").slice(0, 14), groups = pick("grp_"), themes = pick("theme_");
+  const dayTaps = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday"].map((d) => tot["day_" + d] || 0);
+  const hours = Array.from({ length: 24 }, (_, h) => tot["hour_" + String(h).padStart(2, "0")] || 0);
+  const total = perDay.reduce((n, x) => n + x[1], 0);
+  const feedRows = flatEvents(feed.docs.map((d) => d.data())).slice(0, 80);
+  view.innerHTML = `<div class="bar">${[7, 14, 30].map((n) => `<a class="pill" style="padding:6px 14px;${n === days ? "background:var(--accent);color:#fff" : ""}" href="#/activity/${n}">${n} days</a>`).join("")}
+      <button class="ghost" id="purge">Delete old event logs</button></div>
+    <div class="grid4">
+      ${stat("Total taps", total, `last ${days} days`)}
+      ${stat("Average per day", Math.round(total / days), "taps")}
+      ${stat("Most used action", actions[0] ? esc(evLabel(actions[0][0].slice(4))) : "-", actions[0] ? actions[0][1] + " times" : "no data yet")}
+      ${stat("Most popular class", groups[0] ? esc(GROUPS[GROUP_BY_KEY[groups[0][0]]] || groups[0][0]) : "-", groups[0] ? groups[0][1] + " selections" : "no data yet")}
+    </div>
+    ${total ? "" : '<p class="muted">No activity logged yet. Update the app, open it and tap around, then come back. Events are sent in batches, so they can take up to 10 minutes, or until the app goes to the background.</p>'}
+    <div class="grid2">
+      <div class="card"><h3>Taps per day</h3><div class="chartbox"><canvas id="c1"></canvas></div></div>
+      <div class="card"><h3>Class selected</h3><div class="chartbox"><canvas id="c3"></canvas></div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Most used actions</h3><div class="chartbox" style="height:360px"><canvas id="c2"></canvas></div></div>
+      <div class="card"><h3>Day tabs tapped</h3><div class="chartbox"><canvas id="c4"></canvas></div></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Activity by hour of day</h3><div class="chartbox"><canvas id="c5"></canvas></div></div>
+      <div class="card"><h3>Themes chosen</h3><div class="chartbox"><canvas id="c6"></canvas></div></div>
+    </div>
+    <div class="card tbl-wrap" style="max-height:520px;overflow:auto"><h3 style="padding:8px 10px 0">Latest activity (all users)</h3>
+      <table><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Details</th></tr></thead><tbody>
+      ${feedRows.map((e) => `<tr><td>${esc(new Date(e.t).toLocaleString())}</td><td>${esc(e.name)}</td><td>${esc(evLabel(e.e))}</td><td class="muted">${esc(evDetail(e.d))}</td></tr>`).join("") || '<tr><td colspan="4" class="muted">Nothing yet.</td></tr>'}
+      </tbody></table></div>`;
+  mkChart("#c1", "line", perDay.map((x) => x[0]), perDay.map((x) => x[1]));
+  mkChart("#c2", "bar", actions.map(([k]) => evLabel(k.slice(4))), actions.map(([, v]) => v), true);
+  mkChart("#c3", "doughnut", groups.map(([k]) => GROUPS[GROUP_BY_KEY[k]] || k), groups.map(([, v]) => v));
+  mkChart("#c4", "bar", ["Sun", "Mon", "Tue", "Wed", "Thu"], dayTaps);
+  mkChart("#c5", "bar", hours.map((_, h) => String(h).padStart(2, "0")), hours);
+  mkChart("#c6", "doughnut", themes.map(([k]) => k.slice(6)), themes.map(([, v]) => v));
+  $("#purge").onclick = async () => {
+    const n = parseInt(prompt("Delete raw event logs older than how many days? (The charts keep their totals.)", "14"), 10);
+    if (!n || n < 1) return;
+    if (!confirm(`Delete event logs older than ${n} days?`)) return;
+    const cutoff = Timestamp.fromDate(new Date(Date.now() - n * 864e5));
+    let removed = 0;
+    for (;;) {
+      const s2 = await getDocs(query(collection(db, "event_logs"), where("time", "<", cutoff), limit(400)));
+      if (s2.empty) break;
+      const b = writeBatch(db); s2.docs.forEach((d) => b.delete(d.ref)); await b.commit(); removed += s2.size;
+    }
+    alert(`Deleted ${removed} log entries.`); render(() => activity(days));
+  };
+}
+
 /* ---------- notices ---------- */
 async function notices() {
   const [ns, rs] = await Promise.all([
@@ -691,7 +802,7 @@ cd website &amp;&amp; firebase deploy --only hosting</pre>
 }
 
 /* ---------- raw data editor ---------- */
-const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "notice_reads", "stats", "app_config"];
+const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "analytics_daily", "event_logs", "notice_reads", "stats", "app_config"];
 async function data(arg) {
   const col = COLS.includes(arg) ? arg : "routine";
   const q = col === "app_opens" ? query(collection(db, col), orderBy("time", "desc"), limit(200)) : query(collection(db, col), limit(200));
@@ -729,4 +840,4 @@ function editDoc(col, id, obj, done) {
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data };
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity };

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'info_pages.dart';
 import 'theme.dart';
+import 'analytics.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -14,6 +15,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _busy = false;
 
   Future<void> _signIn() async {
+    Analytics.track('tap_sign_in');
     setState(() => _busy = true);
     try {
       final g = await GoogleSignIn().signIn();

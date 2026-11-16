@@ -1,11 +1,31 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'analytics.dart';
 
-class _Page extends StatelessWidget {
+class _Page extends StatefulWidget {
   final String title;
   final List<Widget> children;
   const _Page(this.title, this.children);
+  @override
+  State<_Page> createState() => _PageState();
+}
+
+class _PageState extends State<_Page> {
+  String get title => widget.title;
+  List<Widget> get children => widget.children;
+
+  @override
+  void initState() {
+    super.initState();
+    const events = {
+      'About the App': 'view_about_app',
+      'About the Author': 'view_about_author',
+      'Privacy Policy': 'view_privacy',
+    };
+    Analytics.track(events[widget.title] ?? 'view_page');
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: Text(title)),
@@ -32,6 +52,7 @@ class _ContactTile extends StatelessWidget {
   });
 
   Future<void> _open(BuildContext context) async {
+    Analytics.track('tap_contact', {'which': title});
     var ok = false;
     try {
       ok =
@@ -64,6 +85,7 @@ class _ContactTile extends StatelessWidget {
           tooltip: 'Copy',
           icon: const Icon(Icons.copy, size: 20),
           onPressed: () async {
+            Analytics.track('copy_contact', {'which': title});
             await Clipboard.setData(ClipboardData(text: copy));
             if (context.mounted) {
               ScaffoldMessenger.of(context)
@@ -183,7 +205,10 @@ class PrivacyPage extends StatelessWidget {
             'enter, the app you used to share and the time. We also save your selected '
             'class so it is restored when you sign in again.\n'
             '• Class notes you post: the pictures, title, date and your name. They are '
-            'visible to the students of that class and to the admin.'),
+            'visible to the students of that class and to the admin.\n'
+            '• Activity in the app: which buttons and screens you use (for example '
+            'changing class or day, opening About or Privacy) with the time, so the admin '
+            'can see how the app is used and improve it.'),
         _h('How we use it'),
         const Text('• To sign you in and keep your account secure.\n'
             '• To let the app admin know that notices were seen.\n'

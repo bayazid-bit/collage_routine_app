@@ -5,11 +5,13 @@ import 'firebase_options.dart';
 import 'links.dart';
 import 'splash_screen.dart';
 import 'theme.dart';
+import 'analytics.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   await ThemeController.load();
+  Analytics.init();
   runApp(const RoutineApp());
   _setupPush(); // not awaited: must never block start-up (it hangs when offline)
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'analytics.dart';
 
 enum AppThemeMode { day, dark, pink }
 
@@ -133,6 +134,7 @@ class ThemeController {
 
   static Future<void> set(AppThemeMode m) async {
     mode.value = m;
+    Analytics.track('change_theme', {'theme': m.name});
     (await SharedPreferences.getInstance()).setString('theme', m.name);
   }
 }

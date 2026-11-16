@@ -5,6 +5,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'constants.dart';
+import 'analytics.dart';
 
 const kRequiredShares = 2;
 
@@ -16,6 +17,7 @@ String _friendsKey(String uid) => 'share_friends_$uid';
 Future<bool> shareWithFriend(BuildContext context) async {
   final u = FirebaseAuth.instance.currentUser;
   if (u == null) return false;
+  Analytics.track('tap_share_app');
   final prefs = await SharedPreferences.getInstance();
   final friends = prefs.getStringList(_friendsKey(u.uid)) ?? [];
   final code = u.uid.length >= 8 ? u.uid.substring(0, 8) : u.uid;
@@ -219,6 +221,8 @@ class _ShareGateState extends State<ShareGate> {
               const Spacer(),
               TextButton(
                 onPressed: () async {
+                  Analytics.track('logout', {'from': 'share_gate'});
+                  await Analytics.flush();
                   await GoogleSignIn().signOut();
                   await FirebaseAuth.instance.signOut();
                 },

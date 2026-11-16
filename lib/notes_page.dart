@@ -10,6 +10,7 @@ import 'package:gal/gal.dart';
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'constants.dart';
+import 'analytics.dart';
 
 Uint8List? _decode(dynamic v) {
   try {
@@ -76,6 +77,12 @@ class NotesPage extends StatefulWidget {
 
 class _NotesPageState extends State<NotesPage> {
   late String _group = widget.group;
+
+  @override
+  void initState() {
+    super.initState();
+    Analytics.track('view_notes');
+  }
 
   Future<void> _post() async {
     final r = await showModalBottomSheet<String>(
@@ -325,6 +332,7 @@ class _PostSheetState extends State<_PostSheet> {
           queued = true; // saved on the phone, will upload when the connection is good
         }
       }
+      Analytics.track('post_note', {'pictures': _imgs.length});
       if (mounted) Navigator.pop(context, queued ? 'queued' : 'ok');
     } catch (_) {
       if (mounted) {
@@ -454,6 +462,12 @@ class _NoteViewerState extends State<NoteViewer> {
       .then((s) => _decode(s.data()?['data']));
   Uint8List? _bytes;
 
+  @override
+  void initState() {
+    super.initState();
+    Analytics.track('view_note_picture');
+  }
+
   bool get _mine {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     return uid != null && '${widget.note['uid'] ?? ''}' == uid;
@@ -469,6 +483,7 @@ class _NoteViewerState extends State<NoteViewer> {
     try {
       // putImageBytes asks for storage permission by itself when the phone needs it
       await Gal.putImageBytes(b, album: 'RGC Routine');
+      Analytics.track('download_note');
       _say('গ্যালারিতে সেভ হয়েছে।');
     } catch (_) {
       _say('সেভ করা যায়নি। অনুমতি দিয়ে আবার চেষ্টা করুন।');
@@ -485,6 +500,7 @@ class _NoteViewerState extends State<NoteViewer> {
           .set({'noteId': _id, 'userId': u.uid, 'time': FieldValue.serverTimestamp()}).timeout(
               const Duration(seconds: 10));
     } catch (_) {}
+    Analytics.track('report_note');
     _say('রিপোর্ট করা হয়েছে। ধন্যবাদ।');
   }
 
@@ -497,6 +513,7 @@ class _NoteViewerState extends State<NoteViewer> {
     try {
       await b.commit().timeout(const Duration(seconds: 15));
     } catch (_) {}
+    Analytics.track('delete_note');
     if (mounted) Navigator.pop(context);
   }
 

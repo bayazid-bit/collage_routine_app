@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'analytics.dart';
 
 /// Lets any screen (and the push-notification code) show a message.
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -21,6 +22,7 @@ Uri? safeLink(dynamic raw) {
 Future<bool> openLink(dynamic raw) async {
   final uri = safeLink(raw);
   if (uri == null) return false;
+  Analytics.track('open_link', {'host': uri.host});
   var ok = false;
   try {
     ok = await launchUrl(uri, mode: LaunchMode.externalApplication);

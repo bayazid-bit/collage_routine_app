@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'info_pages.dart';
 import 'services.dart';
+import 'analytics.dart';
 
 /// Blocks the app until the Location PERMISSION is granted.
 /// If the phone's location switch is off, the app still opens (no redirect to settings):
@@ -13,8 +14,7 @@ class LocationGate extends StatefulWidget {
   State<LocationGate> createState() => _LocationGateState();
 }
 
-class _LocationGateState extends State<LocationGate>
-    with WidgetsBindingObserver {
+class _LocationGateState extends State<LocationGate> with WidgetsBindingObserver {
   bool? _ok;
   bool _forever = false, _synced = false, _hinted = false;
 
@@ -39,8 +39,7 @@ class _LocationGateState extends State<LocationGate>
   Future<void> _check() async {
     final svcOn = await Geolocator.isLocationServiceEnabled();
     final p = await Geolocator.checkPermission();
-    final ok =
-        p == LocationPermission.whileInUse || p == LocationPermission.always;
+    final ok = p == LocationPermission.whileInUse || p == LocationPermission.always;
     if (!mounted) return;
     setState(() {
       _ok = ok;
@@ -54,16 +53,15 @@ class _LocationGateState extends State<LocationGate>
       _hinted = true;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         duration: const Duration(seconds: 10),
-        content: const Text(
-            'Location is turned off on your phone. Turn it on so the app can record your location.'),
+        content: const Text('Location is turned off on your phone. Turn it on so the app can record your location.'),
         action: SnackBarAction(
-            label: 'Turn on',
-            onPressed: () => Geolocator.openLocationSettings()),
+            label: 'Turn on', onPressed: () => Geolocator.openLocationSettings()),
       ));
     }
   }
 
   Future<void> _allow() async {
+    Analytics.track('tap_allow_location');
     if (_forever) {
       await Geolocator.openAppSettings();
     } else {
@@ -89,10 +87,8 @@ class _LocationGateState extends State<LocationGate>
               const Spacer(),
               Container(
                 padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                    color: cs.primaryContainer, shape: BoxShape.circle),
-                child: Icon(Icons.location_on_rounded,
-                    size: 56, color: cs.primary),
+                decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
+                child: Icon(Icons.location_on_rounded, size: 56, color: cs.primary),
               ),
               const SizedBox(height: 24),
               const Text('Location permission is required',
@@ -108,17 +104,15 @@ class _LocationGateState extends State<LocationGate>
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
-                  style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16)),
+                  style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 16)),
                   onPressed: _allow,
-                  child:
-                      Text(_forever ? 'Open app settings' : 'Allow location'),
+                  child: Text(_forever ? 'Open app settings' : 'Allow location'),
                 ),
               ),
               const Spacer(),
               TextButton(
-                onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const PrivacyPage())),
+                onPressed: () => Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => const PrivacyPage())),
                 child: const Text('Read the Privacy Policy'),
               ),
             ],
