@@ -64,7 +64,14 @@
       if (r.notes) { const pre = document.createElement("pre"); pre.textContent = r.notes; el.appendChild(pre); }
       box.appendChild(el);
     });
-  } catch (e) { box.innerHTML = '<p class="note">Could not load the version list.</p>'; console.warn(e); }
+  } catch (e) {
+    console.warn(e);
+    const p = document.createElement("p"); p.className = "note";
+    p.textContent = e && e.code === "permission-denied"
+      ? "The version list is not public yet. The site owner needs to publish the latest database rules (app_releases must be readable by everyone)."
+      : "Could not load the version list" + (e && e.code ? " (" + e.code + ")" : "") + ". Please try again later.";
+    box.textContent = ""; box.appendChild(p);
+  }
 </script>
 </body>
 </html>

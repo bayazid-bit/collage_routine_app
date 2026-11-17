@@ -126,6 +126,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           _themeDot(AppThemeMode.day, '☀️', cur),
                           _themeDot(AppThemeMode.dark, '🌙', cur),
                           _themeDot(AppThemeMode.pink, '🌸', cur),
+                          _themeDot(AppThemeMode.hacker, '💻', cur),
                         ],
                       ),
                     ),

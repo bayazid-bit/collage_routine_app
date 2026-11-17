@@ -137,6 +137,10 @@ class _HomeScreenState extends State<HomeScreen> {
           colors: ac.header,
         ),
         borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
+        boxShadow: [
+          if (ac.glow != Colors.transparent)
+            BoxShadow(color: ac.glow.withValues(alpha: .3), blurRadius: 26, spreadRadius: -8),
+        ],
       ),
       padding: EdgeInsets.fromLTRB(20, MediaQuery.of(context).padding.top + 8, 12, 18),
       child: Column(
@@ -158,6 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     AppThemeMode.day: '☀️  Day',
                     AppThemeMode.dark: '🌙  Dark',
                     AppThemeMode.pink: '🌸  Pink',
+                    AppThemeMode.hacker: '💻  Hacker',
                   }.entries)
                     CheckedPopupMenuItem(
                       value: e.key,
@@ -229,7 +234,7 @@ class _HomeScreenState extends State<HomeScreen> {
           margin: const EdgeInsets.only(right: 8),
           padding: const EdgeInsets.symmetric(vertical: 10),
           decoration: BoxDecoration(
-            color: sel ? Colors.white : Colors.white.withValues(alpha: .14),
+            color: sel ? AppColors.of(context).chipBg : Colors.white.withValues(alpha: .14),
             borderRadius: BorderRadius.circular(14),
           ),
           child: Column(
@@ -500,7 +505,9 @@ class _ClassCard extends StatelessWidget {
               width: isNow ? 1.8 : 1),
           boxShadow: [
             BoxShadow(
-                color: Colors.black.withValues(alpha: .06),
+                color: AppColors.of(context).glow == Colors.transparent
+                    ? Colors.black.withValues(alpha: .06)
+                    : AppColors.of(context).glow.withValues(alpha: .16),
                 blurRadius: 14,
                 offset: const Offset(0, 5)),
           ],

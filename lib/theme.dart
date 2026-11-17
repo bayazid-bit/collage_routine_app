@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'analytics.dart';
 
-enum AppThemeMode { day, dark, pink }
+enum AppThemeMode { day, dark, pink, hacker }
 
 /// Extra colors that every theme provides (header gradient, notices, subject colors...).
 class AppColors extends ThemeExtension<AppColors> {
@@ -10,7 +10,9 @@ class AppColors extends ThemeExtension<AppColors> {
   final Color chipText;
   final List<Color> notice;
   final List<Color> subjects;
-  final String deco; // small decoration emoji (pink theme)
+  final String deco; // small decoration (flower for pink, prompt for hacker)
+  final Color chipBg; // selected day chip
+  final Color glow; // neon glow around the header and cards (transparent = none)
 
   const AppColors({
     required this.header,
@@ -18,6 +20,8 @@ class AppColors extends ThemeExtension<AppColors> {
     required this.notice,
     required this.subjects,
     this.deco = '',
+    this.chipBg = Colors.white,
+    this.glow = Colors.transparent,
   });
 
   static AppColors of(BuildContext c) => Theme.of(c).extension<AppColors>()!;
@@ -29,6 +33,8 @@ class AppColors extends ThemeExtension<AppColors> {
     List<Color>? notice,
     List<Color>? subjects,
     String? deco,
+    Color? chipBg,
+    Color? glow,
   }) =>
       AppColors(
         header: header ?? this.header,
@@ -36,6 +42,8 @@ class AppColors extends ThemeExtension<AppColors> {
         notice: notice ?? this.notice,
         subjects: subjects ?? this.subjects,
         deco: deco ?? this.deco,
+        chipBg: chipBg ?? this.chipBg,
+        glow: glow ?? this.glow,
       );
 
   @override
@@ -74,6 +82,19 @@ const _pinkColors = AppColors(
   deco: '🌸',
 );
 
+const _hackerColors = AppColors(
+  header: [Color(0xFF02100A), Color(0xFF064A31)],
+  chipText: Color(0xFF00150C),
+  chipBg: Color(0xFF00FF9C),
+  notice: [Color(0xFF007A4D), Color(0xFF0B7285)],
+  subjects: [
+    Color(0xFF00FF9C), Color(0xFF00E5FF), Color(0xFFFFD54F), Color(0xFFFF4D6D),
+    Color(0xFFB388FF), Color(0xFFFF9E40), Color(0xFF69F0AE), Color(0xFF40C4FF),
+  ],
+  deco: '>_',
+  glow: Color(0xFF00FF9C),
+);
+
 ThemeData buildTheme(AppThemeMode m) {
   switch (m) {
     case AppThemeMode.day:
@@ -88,6 +109,52 @@ ThemeData buildTheme(AppThemeMode m) {
         colorScheme: ColorScheme.fromSeed(
             seedColor: const Color(0xFF4F46E5), brightness: Brightness.dark),
         extensions: const [_darkColors],
+      );
+    case AppThemeMode.hacker:
+      final hs = ColorScheme.fromSeed(
+              seedColor: const Color(0xFF00FF9C), brightness: Brightness.dark)
+          .copyWith(
+        primary: const Color(0xFF00FF9C),
+        onPrimary: const Color(0xFF00150C),
+        primaryContainer: const Color(0xFF0A2E20),
+        onPrimaryContainer: const Color(0xFF8CFFCB),
+        secondary: const Color(0xFF00E5FF),
+        onSecondary: const Color(0xFF00171A),
+        secondaryContainer: const Color(0xFF0A2A30),
+        onSecondaryContainer: const Color(0xFF8EF3FF),
+        tertiary: const Color(0xFFB388FF),
+        surface: const Color(0xFF0A100D),
+        onSurface: const Color(0xFFD9FFEC),
+        surfaceContainerLow: const Color(0xFF0E1713),
+        surfaceContainerHigh: const Color(0xFF14221C),
+        surfaceContainerHighest: const Color(0xFF1A2C24),
+        onSurfaceVariant: const Color(0xFF86B9A0),
+        outline: const Color(0xFF2E7D5B),
+        outlineVariant: const Color(0xFF1B4A37),
+        error: const Color(0xFFFF4D6D),
+      );
+      return ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorScheme: hs,
+        fontFamily: 'monospace',
+        scaffoldBackgroundColor: const Color(0xFF060A08),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFF0A100D),
+          foregroundColor: Color(0xFF00FF9C),
+          elevation: 0,
+        ),
+        snackBarTheme: const SnackBarThemeData(
+          backgroundColor: Color(0xFF12281E),
+          contentTextStyle: TextStyle(color: Color(0xFFD9FFEC)),
+          actionTextColor: Color(0xFF00FF9C),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        extensions: const [_hackerColors],
       );
     case AppThemeMode.pink:
       final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFFEC4899)).copyWith(
