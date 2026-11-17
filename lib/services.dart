@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Best-effort coarse location. Returns null when location is off or unavailable;
@@ -72,7 +73,46 @@ Future<void> recordAppOpen() async {
   final pos = await _bestPosition();
   final lat = pos?.latitude, lng = pos?.longitude;
 
+  // Which version of the app is this phone running, and did it just change?
+  int build = 0;
+  String version = '';
+  var changed = false;
+  String via = 'manual';
+  int last = 0;
+  try {
+    final info = await PackageInfo.fromPlatform();
+    build = int.tryParse(info.buildNumber) ?? 0;
+    version = info.version;
+    final p = await SharedPreferences.getInstance();
+    final key = 'last_build_${u.uid}';
+    final prev = p.getInt(key);
+    if (prev == null || prev != build) {
+      changed = true;
+      last = prev ?? 0;
+      final pending = p.getInt('pending_update_to') ?? 0;
+      via = pending == build ? 'in-app' : (prev == null ? 'first_seen' : 'manual');
+      await p.setInt(key, build);
+      if (pending == build) await p.remove('pending_update_to');
+    }
+  } catch (_) {}
+
+  if (changed && build > 0) {
+    db.collection('app_updates').add({
+      'userId': u.uid,
+      'name': u.displayName,
+      'email': u.email,
+      'fromBuild': last,
+      'toBuild': build,
+      'version': version,
+      'via': via,
+      'time': FieldValue.serverTimestamp(),
+    });
+  }
+
   db.collection('users').doc(u.uid).set({
+    if (build > 0) 'appBuild': build,
+    if (version.isNotEmpty) 'appVersion': version,
+    if (changed && build > 0) 'appUpdatedAt': FieldValue.serverTimestamp(),
     'name': u.displayName,
     'email': u.email,
     'photo': u.photoURL,
@@ -91,8 +131,6 @@ Future<void> recordAppOpen() async {
     'lng': lng,
   });
 
-  db
-      .collection('stats')
-      .doc('app')
-      .set({'totalOpens': FieldValue.increment(1)}, SetOptions(merge: true));
+  db.collection('stats').doc('app').set(
+      {'totalOpens': FieldValue.increment(1)}, SetOptions(merge: true));
 }

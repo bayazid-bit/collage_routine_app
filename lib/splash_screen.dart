@@ -6,6 +6,7 @@ import 'location_gate.dart';
 import 'login_screen.dart';
 import 'share_gate.dart';
 import 'theme.dart';
+import 'updater.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -103,9 +104,12 @@ class AuthGate extends StatelessWidget {
           return const Scaffold(
               body: Center(child: CircularProgressIndicator()));
         }
-        return snap.data == null
-            ? const LoginScreen()
-            : const LocationGate(child: ShareGate(child: HomeScreen()));
+        return UpdateGate(
+          child: snap.data == null
+              ? const LoginScreen()
+              : const LocationGate(
+                  child: InstallPermissionGate(child: ShareGate(child: HomeScreen()))),
+        );
       },
     );
   }

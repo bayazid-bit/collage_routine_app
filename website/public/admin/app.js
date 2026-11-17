@@ -37,6 +37,7 @@ const ICON = {
   routine: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   exams: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/>',
   activity: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+  releases: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/>',
   notes: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
   notices: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
   downloads: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
@@ -46,7 +47,7 @@ const ICON = {
 const ic = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 const PAGES = [
   ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["activity", "Activity"], ["shares", "Shares"], ["map", "Location map"],
-  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["data", "Data editor"],
+  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["releases", "Releases"], ["data", "Data editor"],
 ];
 $("#menu").innerHTML = PAGES.map(([k, t]) => `<a href="#/${k}" data-p="${k}">${ic(k)}<span>${t}</span></a>`).join("");
 
@@ -205,17 +206,18 @@ async function dashboard() {
 
 /* ---------- users ---------- */
 async function users() {
-  const snap = await getDocs(collection(db, "users"));
+  const [snap, cfg] = await Promise.all([getDocs(collection(db, "users")), getDoc(doc(db, "app_config", "download")).catch(() => null)]);
+  LATEST = cfg && cfg.exists() ? cfg.data().versionCode || 0 : 0;
   const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.openCount || 0) - (a.openCount || 0));
   view.innerHTML = `<div class="bar"><input id="q" placeholder="Search name, email or class"><span class="muted">${rows.length} users</span></div>
-    <div class="card tbl-wrap"><table><thead><tr><th>User</th><th>Class / group</th><th>Opens</th><th>Shares</th><th>Last seen</th><th>Last location</th></tr></thead><tbody id="rows"></tbody></table></div>`;
+    <div class="card tbl-wrap"><table><thead><tr><th>User</th><th>Class / group</th><th>Opens</th><th>Shares</th><th>App version</th><th>Last seen</th><th>Last location</th></tr></thead><tbody id="rows"></tbody></table></div>`;
   const draw = () => {
     const q = $("#q").value.toLowerCase();
     $("#rows").innerHTML = rows.filter((r) => `${r.name} ${r.email} ${GROUP_EN[r.group] || ""}`.toLowerCase().includes(q)).map((r) =>
       `<tr data-id="${r.id}"><td>${who(r)}</td><td>${classPill(r.group)}</td><td><span class="pill">${r.openCount || 0}</span></td>
-       <td>${r.shareCount || 0} / 2</td><td>${fmt(r.lastSeen)}</td>
+       <td>${r.shareCount || 0} / 2</td><td>${verPill(r)}</td><td>${fmt(r.lastSeen)}</td>
        <td>${r.lat != null ? `<a target="_blank" rel="noopener" href="${gmap(r.lat, r.lng)}">${Number(r.lat).toFixed(3)}, ${Number(r.lng).toFixed(3)}</a>` : '<span class="muted">-</span>'}</td></tr>`).join("")
-      || '<tr><td colspan="6" class="muted">No users found.</td></tr>';
+      || '<tr><td colspan="7" class="muted">No users found.</td></tr>';
   };
   $("#q").oninput = draw; draw();
   view.onclick = (e) => { const tr = e.target.closest("tr[data-id]"); if (tr && !e.target.closest("a")) location.hash = "#/user/" + tr.dataset.id; };
@@ -244,6 +246,7 @@ async function user(uid) {
         <div><b>First open</b>${fmt(first)}</div>
         <div><b>Last open</b>${fmt(p.lastSeen || opens[0]?.time)}</div>
         <div><b>Shares</b>${shares.length} / 2</div>
+        <div><b>App version</b>${p.appBuild != null ? esc("v" + (p.appVersion || "?") + " (" + p.appBuild + ")") : "not reported yet"}${p.appUpdatedAt ? "<div class=\"muted\" style=\"font-size:12px\">updated " + esc(fmt(p.appUpdatedAt)) + "</div>" : ""}</div>
         <div><b>Notices seen</b>${reads.length}</div>
       </div>
       <div class="row"><button class="ghost" id="rawedit">Edit raw profile data</button></div>
@@ -739,6 +742,74 @@ async function activity(arg) {
   };
 }
 
+/* ---------- releases: version history and who runs which version ---------- */
+let LATEST = 0;
+const verPill = (r) => r.appBuild == null
+  ? '<span class="muted">-</span>'
+  : `<span class="pill" style="${LATEST && r.appBuild < LATEST ? "background:#fee2e2;color:#b91c1c" : ""}">v${esc(r.appVersion || "?")} (${r.appBuild})</span>${LATEST && r.appBuild < LATEST ? ' <span class="muted" style="font-size:12px">outdated</span>' : ""}`;
+const VIA_LABEL = { "in-app": "In-app update", manual: "Manual install or update", first_seen: "First report from this phone" };
+
+async function releases() {
+  const [rel, cfg, us, upd] = await Promise.all([
+    getDocs(collection(db, "app_releases")),
+    getDoc(doc(db, "app_config", "download")),
+    getDocs(collection(db, "users")),
+    getDocs(query(collection(db, "app_updates"), orderBy("time", "desc"), limit(150))).catch(() => null),
+  ]);
+  const latest = cfg.exists() ? cfg.data().versionCode || 0 : 0;
+  const latestName = cfg.exists() ? cfg.data().version || "" : "";
+  LATEST = latest;
+  const list = rel.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.versionCode || 0) - (a.versionCode || 0));
+  const people = us.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const known = people.filter((p) => p.appBuild != null);
+  const older = known.filter((p) => latest && p.appBuild < latest).sort((a, b) => (b.lastSeen?.seconds || 0) - (a.lastSeen?.seconds || 0));
+  const onLatest = known.length - older.length;
+  const byVer = {};
+  known.forEach((p) => { const k = `v${p.appVersion || "?"} (${p.appBuild})`; byVer[k] = (byVer[k] || 0) + 1; });
+  const verKeys = Object.keys(byVer).sort();
+  const updRows = upd ? upd.docs.map((d) => d.data()) : [];
+  const perDay = {};
+  for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); perDay[ymd(d)] = 0; }
+  updRows.forEach((u) => { const t = toDate(u.time); if (t && ymd(t) in perDay) perDay[ymd(t)]++; });
+  const base = location.origin;
+  view.innerHTML = `
+    <div class="grid4">
+      ${stat("Latest version", latest ? esc("v" + latestName) : "-", latest ? "version code " + latest : "set it in App download")}
+      ${stat("On the latest version", onLatest, "users")}
+      ${stat("On an older version", older.length, "users who should update")}
+      ${stat("Not reported yet", people.length - known.length, "have not opened the new app")}
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Versions in use</h3><div class="chartbox"><canvas id="rv1"></canvas></div></div>
+      <div class="card"><h3>Updates per day (last 14 days)</h3><div class="chartbox"><canvas id="rv2"></canvas></div></div>
+    </div>
+    <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Using an older version (${older.length})</h3>
+      <table><thead><tr><th>User</th><th>Version</th><th>Last opened</th></tr></thead><tbody>
+      ${older.map((r) => `<tr data-id="${r.id}">${`<td>${who(r)}</td>`}<td>${verPill(r)}</td><td>${fmt(r.lastSeen)}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">Everyone who reported is on the latest version.</td></tr>'}
+      </tbody></table></div>
+    <div class="card tbl-wrap" style="max-height:480px;overflow:auto"><h3 style="padding:8px 10px 0">Update log (who updated, and when)</h3>
+      <table><thead><tr><th>Time</th><th>User</th><th>From</th><th>To</th><th>How</th></tr></thead><tbody>
+      ${updRows.map((u) => `<tr><td>${fmt(u.time)}</td><td>${esc(u.name || u.email || "")}</td><td>${u.fromBuild ? "code " + u.fromBuild : "-"}</td><td><b>v${esc(u.version || "")}</b> (${u.toBuild})</td><td>${esc(VIA_LABEL[u.via] || u.via || "")}</td></tr>`).join("") || '<tr><td colspan="5" class="muted">No updates logged yet.</td></tr>'}
+      </tbody></table></div>
+    <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Release history</h3>
+      <p class="muted" style="padding:0 10px">Public page: <a href="${base}/versions.html" target="_blank" rel="noopener">${base}/versions.html</a>. New releases are added when you press Save on the App download page.</p>
+      <table><thead><tr><th>Version</th><th>Code</th><th>Date</th><th>Size</th><th>Notes</th><th></th></tr></thead><tbody>
+      ${list.map((r) => `<tr style="${r.hidden ? "opacity:.5" : ""}"><td><b>v${esc(r.version || "")}</b>${r.versionCode === latest ? ' <span class="pill">Latest</span>' : ""}${r.hidden ? ' <span class="muted">(hidden)</span>' : ""}</td>
+        <td>${r.versionCode || ""}</td><td>${fmt(r.createdAt)}</td><td>${esc(r.size || "")}</td><td class="muted">${esc(String(r.notes || "").slice(0, 80))}</td>
+        <td style="text-align:right;white-space:nowrap"><a href="${esc(r.url || "#")}" target="_blank" rel="noopener">APK</a>
+        <button class="ghost" data-hide="${r.id}">${r.hidden ? "Show" : "Hide"}</button> <button class="danger" data-del="${r.id}">Delete</button></td></tr>`).join("") || '<tr><td colspan="6" class="muted">No releases yet. Fill in the Version code on the App download page and press Save.</td></tr>'}
+      </tbody></table></div>`;
+  mkChart("#rv1", "doughnut", verKeys, verKeys.map((k) => byVer[k]));
+  mkChart("#rv2", "bar", Object.keys(perDay).map((d) => dmy(d).slice(0, 5)), Object.values(perDay));
+  view.onclick = async (e) => {
+    const tr = e.target.closest("tr[data-id]");
+    const hide = e.target.dataset.hide, del = e.target.dataset.del;
+    if (hide) { const r = list.find((x) => x.id === hide); await setDoc(doc(db, "app_releases", hide), { hidden: !r.hidden }, { merge: true }); render(releases); }
+    else if (del) { if (confirm("Remove this version from the history list? (The APK file stays on the website until you delete it from the downloads folder.)")) { await deleteDoc(doc(db, "app_releases", del)); render(releases); } }
+    else if (tr && !e.target.closest("a")) location.hash = "#/user/" + tr.dataset.id;
+  };
+}
+
 /* ---------- notices ---------- */
 async function notices() {
   const [ns, rs] = await Promise.all([
@@ -785,24 +856,45 @@ async function downloads() {
       <p class="muted">Public page: <a href="${site}" target="_blank" rel="noopener">${site}</a></p>
       <div class="form"><label style="display:block">Version<input id="dv" value="${esc(c.version || "1.0.0")}"></label>
       <label style="display:block">File size<input id="ds" placeholder="e.g. 24 MB" value="${esc(c.size || "")}"></label></div><br>
-      <label style="display:block">APK link (default is the file hosted on this site)<input id="du" style="width:100%" value="${esc(c.url || "/downloads/college-routine.apk")}"></label><br>
+      <div class="form"><label style="display:block">Version code (a number that must go up every release)<input id="dc" type="number" min="0" value="${esc(c.versionCode ?? "")}"></label>
+      <label style="display:block">Force update below this code (optional)<input id="dm" type="number" min="0" value="${esc(c.minVersionCode ?? "")}"></label></div><br>
+      <label style="display:block">APK SHA-256 (optional, makes the in-app update check the file)<input id="dh" style="width:100%" placeholder="paste the output of sha256sum" value="${esc(c.sha256 || "")}"></label><br>
+      <label style="display:block">GitHub releases repository (owner/name)<input id="dr" style="width:100%" value="${esc(c.repo || "bayazid-bit/rgc-routine-releases")}"></label><br>
+      <label style="display:block">APK download link (release.sh prints it; each version keeps its own link, so older versions stay downloadable)<input id="du" style="width:100%" value="${esc(c.url || "")}"></label>
+      <p class="muted" id="dhint" style="margin:6px 0 12px"></p>
       <label style="display:block">What's new<textarea id="dn" rows="4">${esc(c.notes || "")}</textarea></label>
       <div class="row"><button id="dsave">Save</button><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" href="${site}" target="_blank" rel="noopener">Open public page</a></div>
       <p id="dmsg" class="muted"></p></div>
-    <div class="card"><h3>How to publish a new APK</h3>
-      <pre class="code">flutter build apk --release
-cp build/app/outputs/flutter-apk/app-release.apk website/public/downloads/college-routine.apk
-cd website &amp;&amp; firebase deploy --only hosting</pre>
-      <p class="muted">Then update the version and notes above and press Save. Last updated: ${fmt(c.updatedAt)}</p></div>`;
+    <div class="card"><h3>How to publish a new version</h3>
+      <pre class="code">flutter build apk --release --build-name 1.0.1 --build-number 2 --target-platform android-arm,android-arm64 --no-shrink
+bash release.sh 1.0.1 2 "What is new in this version"</pre>
+      <p class="muted">release.sh uploads the APK to GitHub and prints the download link and SHA-256. Paste them above and press Save. Use a higher build number every time, and type the same number as "Version code". When you save, phones with an older version are asked to update, and the version is added to the public history page. Last updated: ${fmt(c.updatedAt)}</p></div>`;
+  const hint = () => {
+    const v = $("#dv").value.trim() || "x.y.z", n = $("#dc").value.trim() || "N";
+    const repo = $("#dr").value.trim() || "owner/repo";
+    const u = `https://github.com/${repo}/releases/download/v${v}-${n}/rgc-routine-${v}-${n}.apk`;
+    $("#dhint").innerHTML = `Link for this version: <b>${esc(u)}</b> <button class="ghost" id="duse" style="padding:3px 10px">Use this link</button>`;
+    $("#duse").onclick = () => { $("#du").value = u; };
+  };
+  ["dv", "dc", "dr"].forEach((id) => { $("#" + id).oninput = hint; }); hint();
   $("#dsave").onclick = async () => {
     await setDoc(doc(db, "app_config", "download"), { version: $("#dv").value.trim(), size: $("#ds").value.trim(),
-      url: $("#du").value.trim(), notes: $("#dn").value, updatedAt: serverTimestamp() }, { merge: true });
-    $("#dmsg").textContent = "Saved.";
+      url: $("#du").value.trim(), notes: $("#dn").value,
+      versionCode: parseInt($("#dc").value, 10) || 0, minVersionCode: parseInt($("#dm").value, 10) || 0,
+      sha256: $("#dh").value.trim().toLowerCase(), repo: $("#dr").value.trim(), updatedAt: serverTimestamp() }, { merge: true });
+    const code = parseInt($("#dc").value, 10) || 0;
+    if (code > 0) {
+      const rr = doc(db, "app_releases", String(code));
+      const ex = await getDoc(rr);
+      await setDoc(rr, { versionCode: code, version: $("#dv").value.trim(), size: $("#ds").value.trim(), url: $("#du").value.trim(),
+        notes: $("#dn").value, sha256: $("#dh").value.trim().toLowerCase(), ...(ex.exists() ? {} : { createdAt: serverTimestamp(), hidden: false }) }, { merge: true });
+    }
+    $("#dmsg").textContent = code > 0 ? "Saved, and added to the version history." : "Saved. (Add a version code to keep it in the version history.)";
   };
 }
 
 /* ---------- raw data editor ---------- */
-const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "analytics_daily", "event_logs", "notice_reads", "stats", "app_config"];
+const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "analytics_daily", "event_logs", "app_releases", "app_updates", "notice_reads", "stats", "app_config"];
 async function data(arg) {
   const col = COLS.includes(arg) ? arg : "routine";
   const q = col === "app_opens" ? query(collection(db, col), orderBy("time", "desc"), limit(200)) : query(collection(db, col), limit(200));
@@ -840,4 +932,4 @@ function editDoc(col, id, obj, done) {
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity };
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases };

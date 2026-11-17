@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/logo.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Older versions - RGC Routine</title>
+<style>
+  :root{--bg:#f6f7fd;--card:#fff;--text:#1b1d2a;--muted:#667085;--line:#e6e8f2;--accent:#4f46e5}
+  @media(prefers-color-scheme:dark){:root{--bg:#0f1117;--card:#181b25;--text:#eceef6;--muted:#9aa1b5;--line:#272b3a;--accent:#818cf8}}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+  a{color:var(--accent)}
+  header{background:linear-gradient(135deg,#1e3a8a,#4f46e5 60%,#7c3aed);color:#fff;padding:40px 20px;text-align:center}
+  header img{width:64px;height:64px;border-radius:18px;margin-bottom:8px}
+  header h1{margin:0;font-size:28px}
+  header p{margin:6px 0 0;color:#dfe3ff}
+  main{max-width:760px;margin:0 auto;padding:24px 18px 60px}
+  .note{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;color:var(--muted);font-size:14px;margin-bottom:18px}
+  .rel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}
+  .top{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+  .top h2{margin:0;font-size:19px}
+  .pill{display:inline-block;padding:2px 10px;border-radius:20px;background:var(--accent);color:#fff;font-size:12px;font-weight:700;margin-left:8px}
+  .meta{color:var(--muted);font-size:13px;margin-top:2px}
+  .btn{display:inline-block;background:var(--accent);color:#fff;padding:10px 18px;border-radius:12px;font-weight:700;text-decoration:none}
+  pre{white-space:pre-wrap;margin:10px 0 0;font:inherit;color:var(--muted);font-size:14px}
+  footer{text-align:center;color:var(--muted);font-size:14px;padding:10px 18px 40px}
+</style>
+</head>
+<body>
+<header>
+  <img src="/logo.png" alt="">
+  <h1>RGC Routine versions</h1>
+  <p>Download any version of the app</p>
+</header>
+<main>
+  <div class="note">Install the newest version if you can. Older versions may miss features or fixes. If Android asks, allow <b>Install unknown apps</b> for your browser. Installing an older version over a newer one may need you to uninstall the app first.</div>
+  <div id="list"><p class="note">Loading...</p></div>
+</main>
+<footer><a href="/">Home</a> &middot; <a href="/privacy.html">Privacy Policy</a></footer>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+  import { getFirestore, collection, getDocs, query, orderBy } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+  import { firebaseConfig } from "/config.js";
+  const box = document.getElementById("list");
+  try {
+    const db = getFirestore(initializeApp(firebaseConfig));
+    const snap = await getDocs(query(collection(db, "app_releases"), orderBy("versionCode", "desc")));
+    const rows = snap.docs.map((d) => d.data()).filter((r) => !r.hidden);
+    box.textContent = "";
+    if (!rows.length) { box.innerHTML = '<p class="note">No versions yet.</p>'; }
+    rows.forEach((r, i) => {
+      const el = document.createElement("div"); el.className = "rel";
+      const top = document.createElement("div"); top.className = "top";
+      const left = document.createElement("div");
+      const h = document.createElement("h2"); h.textContent = "Version " + (r.version || "?");
+      if (i === 0) { const p = document.createElement("span"); p.className = "pill"; p.textContent = "Latest"; h.appendChild(p); }
+      const m = document.createElement("div"); m.className = "meta";
+      const d = r.createdAt && r.createdAt.toDate ? r.createdAt.toDate().toLocaleDateString() : "";
+      m.textContent = [d, r.size, r.versionCode ? "build " + r.versionCode : ""].filter(Boolean).join(" \u00b7 ");
+      left.append(h, m);
+      const a = document.createElement("a"); a.className = "btn"; a.textContent = "Download"; a.href = r.url || "#"; a.setAttribute("download", "");
+      top.append(left, a); el.appendChild(top);
+      if (r.notes) { const pre = document.createElement("pre"); pre.textContent = r.notes; el.appendChild(pre); }
+      box.appendChild(el);
+    });
+  } catch (e) { box.innerHTML = '<p class="note">Could not load the version list.</p>'; console.warn(e); }
+</script>
+</body>
+</html>
