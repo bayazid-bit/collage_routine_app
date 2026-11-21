@@ -3,6 +3,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'profiles.dart';
 
 /// Best-effort coarse location. Returns null when location is off or unavailable;
 /// callers must work without it.
@@ -72,6 +74,12 @@ Future<void> recordAppOpen() async {
 
   final pos = await _bestPosition();
   final lat = pos?.latitude, lng = pos?.longitude;
+  // the name the student chose in their profile, and the address used for push alerts
+  final customName = await ProfileService.customName(u.uid);
+  String? token;
+  try {
+    token = await FirebaseMessaging.instance.getToken().timeout(const Duration(seconds: 6));
+  } catch (_) {}
 
   // Which version of the app is this phone running, and did it just change?
   int build = 0;
@@ -113,9 +121,10 @@ Future<void> recordAppOpen() async {
     if (build > 0) 'appBuild': build,
     if (version.isNotEmpty) 'appVersion': version,
     if (changed && build > 0) 'appUpdatedAt': FieldValue.serverTimestamp(),
-    'name': u.displayName,
+    'name': customName ?? u.displayName,
     'email': u.email,
     'photo': u.photoURL,
+    if (token != null) 'fcmToken': token,
     'lastSeen': FieldValue.serverTimestamp(),
     'openCount': FieldValue.increment(1),
     if (lat != null) 'lat': lat,

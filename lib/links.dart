@@ -5,6 +5,9 @@ import 'analytics.dart';
 /// Lets any screen (and the push-notification code) show a message.
 final messengerKey = GlobalKey<ScaffoldMessengerState>();
 
+/// Lets the push-notification code open screens.
+final navigatorKey = GlobalKey<NavigatorState>();
+
 /// Turns "example.com/page" or "https://example.com/page" into a web address.
 /// Returns null when it is empty or not a web link (so nothing else can be opened).
 Uri? safeLink(dynamic raw) {

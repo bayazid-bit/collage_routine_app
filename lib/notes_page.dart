@@ -11,6 +11,10 @@ import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'constants.dart';
 import 'analytics.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'features.dart';
+import 'notifications.dart';
+import 'profiles.dart';
 
 Uint8List? _decode(dynamic v) {
   try {
@@ -231,6 +235,9 @@ class _NotesPageState extends State<NotesPage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                    if (Features.likes)
+                      Text('♥ ${n['likes'] ?? 0}   👁 ${n['views'] ?? 0}',
+                          style: const TextStyle(color: Colors.white70, fontSize: 11)),
                   ],
                 ),
               ),
@@ -309,6 +316,7 @@ class _PostSheetState extends State<_PostSheet> {
       _msg = '';
     });
     final db = FirebaseFirestore.instance;
+    final myName = (await ProfileService.mine()).name;
     var queued = false;
     try {
       for (var i = 0; i < _imgs.length; i++) {
@@ -323,7 +331,9 @@ class _PostSheetState extends State<_PostSheet> {
           'thumb': _uri(p['thumb']!),
           'createdAt': FieldValue.serverTimestamp(),
           'uid': u.uid,
-          'by': u.displayName ?? u.email ?? 'শিক্ষার্থী',
+          'by': myName,
+          'likes': 0,
+          'views': 0,
         });
         b.set(db.collection('class_note_images').doc(ref.id), {'data': _uri(p['full']!)});
         try {
@@ -461,11 +471,127 @@ class _NoteViewerState extends State<NoteViewer> {
       .get()
       .then((s) => _decode(s.data()?['data']));
   Uint8List? _bytes;
+  bool? _liked;
+  static int _count(dynamic v) => v is num ? v.toInt() : 0;
+  late int _likes = _count(widget.note['likes']);
+  late int _views = _count(widget.note['views']);
 
   @override
   void initState() {
     super.initState();
     Analytics.track('view_note_picture');
+    _loadMeta();
+  }
+
+  DocumentReference<Map<String, dynamic>> get _noteRef =>
+      FirebaseFirestore.instance.collection('class_notes').doc(_id);
+
+  /// Did I like this note? (1 read) and count my first view of it (2 writes, once per note).
+  Future<void> _loadMeta() async {
+    if (!Features.likes) return;
+    final me = FirebaseAuth.instance.currentUser;
+    if (me == null) return;
+    try {
+      final s = await _noteRef.collection('likes').doc(me.uid).get().timeout(const Duration(seconds: 8));
+      if (mounted) setState(() => _liked = s.exists);
+    } catch (_) {}
+    _registerView(me);
+  }
+
+  Future<void> _registerView(User me) async {
+    if ('${widget.note['uid'] ?? ''}' == me.uid) return;
+    final p = await SharedPreferences.getInstance();
+    final key = 'viewed_${me.uid}';
+    final seen = p.getStringList(key) ?? <String>[];
+    if (seen.contains(_id)) return;
+    try {
+      await FirebaseFirestore.instance.runTransaction((tx) async {
+        final vref = _noteRef.collection('viewers').doc(me.uid);
+        final v = await tx.get(vref);
+        if (!v.exists) {
+          tx.set(vref, {'time': FieldValue.serverTimestamp()});
+          tx.update(_noteRef, {'views': FieldValue.increment(1)});
+        }
+      }).timeout(const Duration(seconds: 15));
+      seen.add(_id);
+      await p.setStringList(key, seen.length > 300 ? seen.sublist(seen.length - 300) : seen);
+      if (mounted) setState(() => _views++);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleLike() async {
+    final me = FirebaseAuth.instance.currentUser;
+    if (me == null || _liked == null) return;
+    final liking = !_liked!;
+    final name = (await ProfileService.mine()).name;
+    setState(() {
+      _liked = liking;
+      _likes += liking ? 1 : -1;
+    });
+    try {
+      final likeRef = _noteRef.collection('likes').doc(me.uid);
+      final b = FirebaseFirestore.instance.batch();
+      if (liking) {
+        b.set(likeRef, {'uid': me.uid, 'name': name, 'time': FieldValue.serverTimestamp()});
+      } else {
+        b.delete(likeRef);
+      }
+      b.update(_noteRef, {'likes': FieldValue.increment(liking ? 1 : -1)});
+      await b.commit().timeout(const Duration(seconds: 15));
+      Analytics.track(liking ? 'like_note' : 'unlike_note');
+      final owner = '${widget.note['uid'] ?? ''}';
+      if (owner.isNotEmpty && owner != me.uid) {
+        final nid = 'like_${_id}_${me.uid}';
+        if (liking) {
+          notifyUser(
+            toUid: owner,
+            id: nid,
+            type: 'like',
+            text: '$name আপনার নোটে লাইক দিয়েছেন',
+            extra: {'noteId': _id, 'noteTitle': '${widget.note['title'] ?? ''}'},
+          );
+        } else {
+          FirebaseFirestore.instance
+              .collection('users')
+              .doc(owner)
+              .collection('notifications')
+              .doc(nid)
+              .delete()
+              .then((_) {}, onError: (_) {});
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _liked = !liking;
+          _likes += liking ? -1 : 1;
+        });
+        _say('লাইক দেওয়া যায়নি। ইন্টারনেট দেখুন।');
+      }
+    }
+  }
+
+  Future<void> _showLikers() async {
+    if (_likes <= 0) return;
+    try {
+      final s = await _noteRef
+          .collection('likes')
+          .orderBy('time', descending: true)
+          .limit(50)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      showModalBottomSheet(
+        context: context,
+        showDragHandle: true,
+        builder: (_) => SafeArea(
+          child: ListView(shrinkWrap: true, children: [
+            for (final d in s.docs)
+              ListTile(leading: UserAvatar(uid: d.id, size: 36), title: Text('${d.data()['name'] ?? ''}')),
+          ]),
+        ),
+      );
+    } catch (_) {}
   }
 
   bool get _mine {
@@ -554,6 +680,25 @@ class _NoteViewerState extends State<NoteViewer> {
                 child: InteractiveViewer(
                     maxScale: 6, child: Center(child: Image.memory(b, fit: BoxFit.contain))),
               ),
+              if (Features.likes)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(children: [
+                    IconButton(
+                      onPressed: _liked == null ? null : _toggleLike,
+                      icon: Icon(_liked == true ? Icons.favorite : Icons.favorite_border,
+                          color: _liked == true ? Colors.redAccent : Colors.white),
+                    ),
+                    GestureDetector(
+                      onTap: _showLikers,
+                      child: Text('$_likes টি লাইক', style: const TextStyle(color: Colors.white)),
+                    ),
+                    const Spacer(),
+                    const Icon(Icons.visibility_outlined, color: Colors.white70, size: 18),
+                    const SizedBox(width: 6),
+                    Text('$_views', style: const TextStyle(color: Colors.white70)),
+                  ]),
+                ),
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: Text('পোস্ট করেছেন: ${_by(widget.note)}',

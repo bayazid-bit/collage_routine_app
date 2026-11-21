@@ -136,8 +136,6 @@ class AboutAuthorPage extends StatelessWidget {
         _h('Bayazid'),
         const Text('CEO, AlienTech BD'),
         const SizedBox(height: 12),
-        const Text('I am a student of ramgonj govt. college. class xii science.'),
-        const SizedBox(height: 12),
         const Text(
             "If you want any help or any query, just msg me on whatsapp or instagram.\n" +
                 "I will reply as soon as possible. \n",
@@ -212,7 +210,11 @@ class PrivacyPage extends StatelessWidget {
             'changing class or day, opening About or Privacy) with the time, so the admin '
             'can see how the app is used and improve it.\n'
             '• App version: which version of the app is installed on your phone and when it '
-            'changes, so the admin can see who still uses an older version.'),
+            'changes, so the admin can see who still uses an older version.\n'
+            '• Profile, chat and likes: the name and picture you choose, the messages you send '
+            'to other students or groups, your @mentions, and the notes you like or view. '
+            'Students in a chat can read its messages, and the admin can read chats to keep '
+            'the app safe.'),
         _h('How we use it'),
         const Text('• To sign you in and keep your account secure.\n'
             '• To let the app admin know that notices were seen.\n'

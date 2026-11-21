@@ -13,6 +13,10 @@ import 'services.dart';
 import 'share_gate.dart';
 import 'theme.dart';
 import 'analytics.dart';
+import 'chat.dart';
+import 'features.dart';
+import 'notifications.dart';
+import 'profiles.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -26,11 +30,28 @@ class _HomeScreenState extends State<HomeScreen> {
   late String _day;
   Set<String> _dismissed = {};
   Timer? _timer;
+  int _chatUnread = 0;
+
+  /// Number of chats with new messages (reads one document per chat, once).
+  Future<void> _loadChatBadge() async {
+    if (!Features.chat) return;
+    final n = await ChatService.unreadCount();
+    if (mounted) setState(() => _chatUnread = n);
+  }
 
   @override
   void initState() {
     super.initState();
     Analytics.track('view_home');
+    PendingOpen.homeReady = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => PendingOpen.run());
+    Features.load().then((_) {
+      if (mounted) setState(() {});
+    });
+    ProfileService.ensureMine().then((_) {
+      if (mounted) setState(() {});
+    });
+    _loadChatBadge();
     final t = kWeekdays[DateTime.now().weekday];
     _day = kDays.contains(t) ? t : kDays.first;
     Dismissed.load().then((s) {
@@ -58,6 +79,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    PendingOpen.homeReady = false;
     _timer?.cancel();
     super.dispose();
   }
@@ -95,6 +117,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (g != null) {
       setState(() => _group = g);
       Analytics.track('change_group', {'group': g});
+      ProfileService.setGroup(g);
       (await SharedPreferences.getInstance()).setString('group', g);
       final uid = FirebaseAuth.instance.currentUser?.uid;
       if (uid != null) {
@@ -153,6 +176,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     style: const TextStyle(
                         color: Colors.white70, fontSize: 14, fontWeight: FontWeight.w600)),
               ),
+              const NotificationBell(),
               PopupMenuButton<AppThemeMode>(
                 tooltip: 'Theme',
                 icon: const Icon(Icons.palette_outlined, color: Colors.white),
@@ -345,33 +369,34 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _quickActions() {
+    Widget btn(IconData icon, String label, VoidCallback onTap, {int badge = 0}) => Expanded(
+          child: FilledButton.tonalIcon(
+            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10)),
+            onPressed: onTap,
+            icon: Badge(isLabelVisible: badge > 0, label: Text('$badge'), child: Icon(icon, size: 20)),
+            label: Text(label, style: const TextStyle(fontSize: 13)),
+          ),
+        );
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         children: [
-          Expanded(
-            child: FilledButton.tonalIcon(
-              onPressed: () {
-                Analytics.track('tap_class_notes');
-                Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => NotesPage(group: _group)));
-              },
-              icon: const Icon(Icons.photo_library_outlined),
-              label: const Text('ক্লাস নোট'),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: FilledButton.tonalIcon(
-              onPressed: () {
-                Analytics.track('view_exams');
-                Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => ExamsPage(group: _group)));
-              },
-              icon: const Icon(Icons.event_note_outlined),
-              label: const Text('পরীক্ষার রুটিন'),
-            ),
-          ),
+          btn(Icons.photo_library_outlined, 'ক্লাস নোট', () {
+            Analytics.track('tap_class_notes');
+            Navigator.of(context).push(MaterialPageRoute(builder: (_) => NotesPage(group: _group)));
+          }),
+          const SizedBox(width: 8),
+          btn(Icons.event_note_outlined, 'পরীক্ষা', () {
+            Analytics.track('view_exams');
+            Navigator.of(context).push(MaterialPageRoute(builder: (_) => ExamsPage(group: _group)));
+          }),
+          if (Features.chat) ...[
+            const SizedBox(width: 8),
+            btn(Icons.forum_outlined, 'চ্যাট', () async {
+              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ChatsPage()));
+              _loadChatBadge();
+            }, badge: _chatUnread),
+          ],
         ],
       ),
     );
@@ -777,16 +802,26 @@ class _AppDrawer extends StatelessWidget {
     return Drawer(
       child: ListView(
         children: [
-          UserAccountsDrawerHeader(
-            decoration: BoxDecoration(
-                gradient: LinearGradient(colors: AppColors.of(context).header)),
-            accountName: Text(u?.displayName ?? 'Student'),
-            accountEmail: Text(u?.email ?? ''),
-            currentAccountPicture: CircleAvatar(
-              backgroundImage: u?.photoURL != null ? NetworkImage(u!.photoURL!) : null,
-              child: u?.photoURL == null ? const Icon(Icons.person) : null,
-            ),
+          FutureBuilder<Profile>(
+            future: ProfileService.mine(),
+            builder: (context, snap) {
+              final p = snap.data;
+              return UserAccountsDrawerHeader(
+                decoration:
+                    BoxDecoration(gradient: LinearGradient(colors: AppColors.of(context).header)),
+                accountName: Text(p?.name ?? u?.displayName ?? 'Student'),
+                accountEmail: Text(u?.email ?? ''),
+                currentAccountPicture: GestureDetector(
+                  onTap: () => _go(context, const ProfilePage()),
+                  child: p == null ? const CircleAvatar(child: Icon(Icons.person)) : AvatarView(p, size: 72),
+                ),
+              );
+            },
           ),
+          ListTile(
+              leading: const Icon(Icons.manage_accounts_outlined),
+              title: const Text('আমার প্রোফাইল'),
+              onTap: () => _go(context, const ProfilePage())),
           ListTile(
             leading: const Icon(Icons.share_outlined),
             title: const Text('বন্ধুদের শেয়ার করো'),

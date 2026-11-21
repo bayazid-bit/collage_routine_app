@@ -6,6 +6,7 @@ import 'links.dart';
 import 'splash_screen.dart';
 import 'theme.dart';
 import 'analytics.dart';
+import 'notifications.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,6 +24,8 @@ Uri? _pushLink(RemoteMessage m) => safeLink(m.data['url'] ?? m.data['link']);
 void _onTap(RemoteMessage m) {
   final u = _pushLink(m);
   if (u != null) openLink(u.toString());
+  // push for a like or a mention: open the notifications or the chat
+  if (m.data['type'] != null) PendingOpen.set(Map<String, dynamic>.from(m.data));
 }
 
 /// Push arrived while the app is open: the system draws no notification, so show one here.
@@ -63,6 +66,7 @@ class RoutineApp extends StatelessWidget {
       builder: (_, mode, __) => MaterialApp(
         title: 'RGC Routine',
         scaffoldMessengerKey: messengerKey,
+        navigatorKey: navigatorKey,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(mode),
         home: const SplashScreen(),

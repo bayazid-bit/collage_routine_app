@@ -37,6 +37,7 @@ const ICON = {
   routine: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
   exams: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/>',
   activity: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+  chats: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   releases: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/>',
   notes: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/>',
   notices: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>',
@@ -47,7 +48,7 @@ const ICON = {
 const ic = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 const PAGES = [
   ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["activity", "Activity"], ["shares", "Shares"], ["map", "Location map"],
-  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["releases", "Releases"], ["data", "Data editor"],
+  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["releases", "Releases"], ["chats", "Chat & features"], ["data", "Data editor"],
 ];
 $("#menu").innerHTML = PAGES.map(([k, t]) => `<a href="#/${k}" data-p="${k}">${ic(k)}<span>${t}</span></a>`).join("");
 
@@ -585,7 +586,7 @@ async function notes() {
     $("#n-count").textContent = `${rows.length} pictures`;
     $("#n-list").innerHTML = `<div class="thumbs">${rows.map((n) => `<div class="thumb">
         <img data-open="${n.id}" src="${n.thumb || ""}" alt="">
-        <div class="meta"><b>${esc(n.title || "(no title)")}</b><br>${esc(dmy(n.date))} &middot; ${esc(GROUP_OPTS[n.group] || n.group)}<br>by ${esc(n.uid ? (n.by || "student") : "Admin")} ${rep[n.id] ? `<span class="pill" style="background:#fee2e2;color:#b91c1c">&#9873; ${rep[n.id]} reported</span>` : ""}<br>
+        <div class="meta"><b>${esc(n.title || "(no title)")}</b><br>${esc(dmy(n.date))} &middot; ${esc(GROUP_OPTS[n.group] || n.group)}<br>by ${esc(n.uid ? (n.by || "student") : "Admin")} &middot; &#9829; ${n.likes || 0} &middot; &#128065; ${n.views || 0} ${rep[n.id] ? `<span class="pill" style="background:#fee2e2;color:#b91c1c">&#9873; ${rep[n.id]} reported</span>` : ""}<br>
         <button class="danger" style="padding:4px 10px;margin-top:6px" data-del="${n.id}">Delete</button></div></div>`).join("")}</div>`
       || "";
     if (!rows.length) $("#n-list").innerHTML = '<p class="muted">No pictures yet.</p>';
@@ -810,6 +811,55 @@ async function releases() {
   };
 }
 
+/* ---------- chat moderation and feature switches ---------- */
+async function chats() {
+  const [snap, cfg] = await Promise.all([
+    getDocs(query(collection(db, "chats"), orderBy("lastTime", "desc"), limit(100))),
+    getDoc(doc(db, "app_config", "features")).catch(() => null),
+  ]);
+  const f = cfg && cfg.exists() ? cfg.data() : {};
+  const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const nameOf = (c) => (c.type === "group" ? c.name || "Group" : Object.values(c.names || {}).join(" & "));
+  view.innerHTML = `<div class="card"><h3>Feature switches</h3>
+    <p class="muted">Turn a feature off if the app gets close to the free Firebase daily limits (Firebase Console &gt; Usage). Phones pick the change up the next time the app starts.</p>
+    <div><label><input type="checkbox" id="f-chat" ${f.chat !== false ? "checked" : ""}> Chat</label></div>
+    <div><label><input type="checkbox" id="f-likes" ${f.likes !== false ? "checked" : ""}> Likes and views on class notes</label></div>
+    <div><label><input type="checkbox" id="f-push" ${f.push === true ? "checked" : ""}> Queue push alerts for likes and mentions (turn on only after the push worker is set up)</label></div>
+    <div class="row"><button id="f-save">Save switches</button></div><p id="f-msg" class="muted"></p></div>
+    <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Chats (latest 100)</h3>
+      <table><thead><tr><th>Chat</th><th>Type</th><th>Members</th><th>Last message</th><th>Last activity</th><th></th></tr></thead><tbody>
+      ${list.map((c) => `<tr><td><b>${esc(nameOf(c))}</b></td><td>${esc(c.type)}</td><td>${(c.members || []).length}</td>
+        <td class="muted">${esc(String(c.lastMessage || "").slice(0, 60))}</td><td>${fmt(c.lastTime)}</td>
+        <td style="text-align:right;white-space:nowrap"><button class="ghost" data-open="${c.id}">Read</button> <button class="danger" data-del="${c.id}">Delete</button></td></tr>`).join("") || '<tr><td colspan="6" class="muted">No chats yet.</td></tr>'}
+      </tbody></table></div>`;
+  $("#f-save").onclick = async () => {
+    await setDoc(doc(db, "app_config", "features"), { chat: $("#f-chat").checked, likes: $("#f-likes").checked, push: $("#f-push").checked, updatedAt: serverTimestamp() }, { merge: true });
+    $("#f-msg").textContent = "Saved.";
+  };
+  view.onclick = async (e) => {
+    const open = e.target.dataset.open, del = e.target.dataset.del;
+    if (open) {
+      const ms = await getDocs(query(collection(db, "chats", open, "messages"), orderBy("time", "desc"), limit(100)));
+      openDlg(`<h3>Messages (latest ${ms.size})</h3><div style="max-height:60vh;overflow:auto">${ms.docs.map((d) => {
+        const m = d.data();
+        return `<div style="padding:6px 0;border-bottom:1px solid var(--line)"><b>${esc(m.fromName || m.from)}</b> <span class="muted" style="font-size:12px">${fmt(m.time)}</span><br>${esc(m.text)}<br><button class="danger" style="padding:2px 10px;margin-top:4px" data-msg="${d.id}">Delete message</button></div>`;
+      }).join("") || '<p class="muted">No messages.</p>'}</div><div class="row"><button class="ghost" id="cancel">Close</button></div>`);
+      $("#cancel").onclick = () => dlg.close();
+      dlg.querySelectorAll("[data-msg]").forEach((b) => {
+        b.onclick = async () => { await deleteDoc(doc(db, "chats", open, "messages", b.dataset.msg)); b.closest("div").remove(); };
+      });
+    }
+    if (del && confirm("Delete this chat and all its messages?")) {
+      for (;;) {
+        const s2 = await getDocs(query(collection(db, "chats", del, "messages"), limit(400)));
+        if (s2.empty) break;
+        const b = writeBatch(db); s2.docs.forEach((d) => b.delete(d.ref)); await b.commit();
+      }
+      await deleteDoc(doc(db, "chats", del)); render(chats);
+    }
+  };
+}
+
 /* ---------- notices ---------- */
 async function notices() {
   const [ns, rs] = await Promise.all([
@@ -894,7 +944,7 @@ bash release.sh 1.0.1 2 "What is new in this version"</pre>
 }
 
 /* ---------- raw data editor ---------- */
-const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "analytics_daily", "event_logs", "app_releases", "app_updates", "notice_reads", "stats", "app_config"];
+const COLS = ["routine", "notices", "users", "app_opens", "shares", "exams", "class_notes", "note_reports", "analytics_daily", "event_logs", "app_releases", "app_updates", "chats", "profiles", "push_queue", "notice_reads", "stats", "app_config"];
 async function data(arg) {
   const col = COLS.includes(arg) ? arg : "routine";
   const q = col === "app_opens" ? query(collection(db, col), orderBy("time", "desc"), limit(200)) : query(collection(db, col), limit(200));
@@ -932,4 +982,4 @@ function editDoc(col, id, obj, done) {
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases };
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats };
