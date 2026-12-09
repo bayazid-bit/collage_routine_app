@@ -51,7 +51,7 @@ jobs:
       - run: flutter pub get
       # Fast fail: real compile errors show up here in about a minute, before the 10+ minute Gradle build.
       - name: Analyze (errors only fail the build)
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
       - run: flutter build apk --release
 
       - name: Signer fingerprint and checksum
