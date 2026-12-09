@@ -15,6 +15,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'features.dart';
 import 'notifications.dart';
 import 'profiles.dart';
+import 'services.dart';
+import 'notifications.dart';
+import 'profiles.dart';
 
 Uint8List? _decode(dynamic v) {
   try {
@@ -480,6 +483,14 @@ class _NoteViewerState extends State<NoteViewer> {
   void initState() {
     super.initState();
     Analytics.track('view_note_picture');
+    // Record this view to note_views collection (with passive location + thumb)
+    recordNoteView(
+      noteId: _id,
+      noteTitle: '\${widget.note['title'] ?? ''}',
+      noteType: 'image',
+      noteThumb: '\${widget.note['thumb'] ?? ''}',
+      noteGroup: '\${widget.note['group'] ?? ''}',
+    );
     _loadMeta();
   }
 

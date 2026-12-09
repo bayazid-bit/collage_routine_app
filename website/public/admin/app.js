@@ -660,6 +660,18 @@ const flatEvents = (docs) => docs.flatMap((d) => (d.events || []).map((e) => ({ 
 const PAL = ["#6366f1", "#f97316", "#10b981", "#ec4899", "#06b6d4", "#eab308", "#8b5cf6", "#ef4444", "#14b8a6", "#64748b", "#84cc16", "#f43f5e"];
 const GROUP_BY_KEY = Object.fromEntries(Object.keys(GROUPS).map((g) => ["grp_" + g.replace(/-/g, "_"), g]));
 
+
+/* ── locSource badge: shows where the location came from ── */
+function locBadge(src) {
+  const cfg = {
+    passive:    { label: 'passive',    bg: '#dcfce7', color: '#16a34a', title: 'Android passive provider — zero extra battery, used existing fix from another app' },
+    last_known: { label: 'last known', bg: '#fef9c3', color: '#ca8a04', title: 'Last known position cached by Android — may be slightly stale' },
+    network:    { label: 'network',    bg: '#dbeafe', color: '#2563eb', title: 'Cell-tower + Wi-Fi triangulation — no GPS used' },
+    none:       { label: 'no location',bg: '#f3f4f6', color: '#6b7280', title: 'Location not available or permission denied' },
+  };
+  const c = cfg[src] || cfg.none;
+  return `<span class="pill" style="background:${c.bg};color:${c.color};cursor:help" title="${c.title}">${c.label}</span>`;
+}
 function mkChart(id, type, labels, data, horizontal) {
   const css = getComputedStyle(document.documentElement);
   Chart.defaults.color = css.getPropertyValue("--muted").trim();
@@ -982,4 +994,140 @@ function editDoc(col, id, obj, done) {
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats };
+
+/* ============================================================
+   NOTE VIEWS — who opened which note, with thumbnail preview
+   ============================================================ */
+async function noteViews(arg) {
+  const PAGE = 60;
+  const page = parseInt(arg, 10) || 0;
+
+  const [totalSnap, listSnap] = await Promise.all([
+    getCountFromServer(collection(db, "note_views")),
+    getDocs(query(collection(db, "note_views"), orderBy("time", "desc"), limit(PAGE + page * PAGE))),
+  ]);
+  const total = totalSnap.data().count;
+  const rows = listSnap.docs.slice(page * PAGE).map((d) => ({ id: d.id, ...d.data() }));
+
+  // Stats
+  const byNote = {}, byUser = {}, bySrc = { passive: 0, last_known: 0, network: 0, none: 0 };
+  listSnap.docs.forEach((d) => {
+    const v = d.data();
+    byNote[v.noteId] = byNote[v.noteId] || { title: v.noteTitle, thumb: v.noteThumb, group: v.noteGroup, type: v.noteType, count: 0 };
+    byNote[v.noteId].count++;
+    byUser[v.userId] = (byUser[v.userId] || { name: v.name || v.email, count: 0 });
+    byUser[v.userId].count++;
+    const s = v.locSource || 'none';
+    bySrc[s] = (bySrc[s] || 0) + 1;
+  });
+  const topNotes = Object.entries(byNote).sort((a, b) => b[1].count - a[1].count).slice(0, 12);
+  const topUsers = Object.entries(byUser).sort((a, b) => b[1].count - a[1].count).slice(0, 10);
+
+  view.innerHTML = `
+    <div class="grid4">
+      ${stat("Total note opens", total, "all time")}
+      ${stat("Unique notes", Object.keys(byNote).length, "viewed at least once")}
+      ${stat("Unique viewers", Object.keys(byUser).length, "students")}
+      ${stat("With location", rows.filter(r => r.lat != null).length, "out of latest ${PAGE}")}
+    </div>
+    <div class="grid4" style="margin-bottom:16px">
+      ${stat("Passive fixes", bySrc.passive, "zero-battery")}
+      ${stat("Last-known", bySrc.last_known, "cached")}
+      ${stat("Network fixes", bySrc.network, "cell/Wi-Fi")}
+      ${stat("No location", bySrc.none, "permission off")}
+    </div>
+
+    <!-- Most viewed notes with thumbnails -->
+    <div class="card" style="margin-bottom:16px">
+      <h3 style="padding:10px 12px 6px">Most viewed notes</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;padding:0 12px 14px">
+        ${topNotes.map(([noteId, n]) => `
+          <div style="width:140px;cursor:pointer" data-noteid="${esc(noteId)}">
+            ${n.thumb
+              ? `<img src="${esc(n.thumb)}" alt="" style="width:140px;height:90px;object-fit:cover;border-radius:10px;display:block">`
+              : `<div style="width:140px;height:90px;border-radius:10px;background:#fee2e2;display:flex;align-items:center;justify-content:center;font-size:36px">📄</div>`
+            }
+            <div style="font-size:12px;margin-top:4px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(n.title || '')}">${esc(n.title || '(no title)')}</div>
+            <div style="font-size:11px;color:var(--muted)">${esc(GROUPS[n.group] || n.group || '')} &middot; ${n.count} opens</div>
+          </div>`).join("") || '<p class="muted">No views recorded yet.</p>'}
+      </div>
+    </div>
+
+    <!-- Top viewers -->
+    <div class="card tbl-wrap" style="margin-bottom:16px">
+      <h3 style="padding:10px 12px 4px">Top viewers</h3>
+      <table><thead><tr><th>Student</th><th>Notes opened</th></tr></thead><tbody>
+        ${topUsers.map(([uid, u]) => `<tr><td>${esc(u.name)}</td><td><b>${u.count}</b></td></tr>`).join("")}
+      </tbody></table>
+    </div>
+
+    <!-- Full log -->
+    <div class="card tbl-wrap">
+      <div class="bar" style="padding:10px 10px 0;display:flex;align-items:center;gap:12px">
+        <h3 style="flex:1">View log (latest ${rows.length} of ${total})</h3>
+        <button class="ghost" id="exportNV">Export CSV</button>
+      </div>
+      <table>
+        <thead><tr><th>Time</th><th style="width:100px">Note</th><th>Title</th><th>Viewer</th><th>Location source</th><th>Accuracy</th></tr></thead>
+        <tbody>
+          ${rows.map((v) => `<tr>
+            <td style="white-space:nowrap;font-size:12px">${fmt(v.time)}</td>
+            <td>
+              ${v.noteThumb
+                ? `<img src="${esc(v.noteThumb)}" alt="" style="width:80px;height:50px;object-fit:cover;border-radius:6px;display:block;cursor:pointer" data-openthumb="${esc(v.noteThumb)}" data-notetitle="${esc(v.noteTitle || '')}">` 
+                : (v.noteType === 'pdf'
+                  ? `<div style="width:80px;height:50px;border-radius:6px;background:#fee2e2;display:flex;align-items:center;justify-content:center;font-size:22px">📄</div>`
+                  : `<div style="width:80px;height:50px;border-radius:6px;background:var(--surface2)"></div>`)
+              }
+            </td>
+            <td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.noteTitle || '')}">${esc(v.noteTitle || '—')}</td>
+            <td>${esc(v.name || v.email || v.userId || '—')}</td>
+            <td>${locBadge(v.locSource)}${v.lat != null ? ` <a target="_blank" rel="noopener" href="${gmap(v.lat, v.lng)}" style="font-size:11px">map</a>` : ''}</td>
+            <td style="font-size:11px;color:var(--muted)">${v.locAccuracy != null ? Math.round(v.locAccuracy) + ' m' : '—'}</td>
+          </tr>`).join("") || '<tr><td colspan="6" class="muted">No note views recorded yet. Add recordNoteView() calls in notes_page.dart.</td></tr>'}
+        </tbody>
+      </table>
+      ${total > PAGE ? `<div style="padding:12px;text-align:center"><a class="pill" href="#/noteViews/${page+1}">Load more →</a></div>` : ""}
+    </div>`;
+
+  // Click thumbnail → full image dialog
+  view.onclick = (e) => {
+    const thumb = e.target.dataset.openthumb;
+    const noteTitle = e.target.dataset.notetitle;
+    if (thumb) {
+      openDlg(`<div style="font-weight:600;margin-bottom:8px">${esc(noteTitle || 'Note')}</div>
+        <img src="${esc(thumb)}" style="max-width:100%;border-radius:10px">
+        <div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="note-thumb.jpg" href="${esc(thumb)}">Download</a>
+        <button class="ghost" id="cancel">Close</button></div>`);
+      $("#cancel").onclick = () => dlg.close();
+    }
+    // Click top-note card → open full note image
+    const noteId = e.target.closest('[data-noteid]')?.dataset.noteid;
+    if (noteId) {
+      getDoc(doc(db, "class_note_images", noteId)).then((s) => {
+        const src = s.exists() ? s.data().data : "";
+        if (!src) return;
+        openDlg(`<img src="${esc(src)}" style="max-width:100%;border-radius:10px">
+          <div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="note.jpg" href="${esc(src)}">Download</a>
+          <button class="ghost" id="cancel">Close</button></div>`);
+        $("#cancel").onclick = () => dlg.close();
+      });
+    }
+  };
+
+  // Export CSV
+  $("#exportNV").onclick = async () => {
+    const all = await getDocs(query(collection(db, "note_views"), orderBy("time", "desc")));
+    const hdr = ["time", "noteTitle", "noteType", "noteGroup", "userId", "name", "email", "locSource", "locAccuracy", "lat", "lng"];
+    const esc2 = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const csv = [hdr.join(","), ...all.docs.map((d) => {
+      const v = d.data();
+      return hdr.map((k) => esc2(k === "time" ? fmt(v.time) : v[k])).join(",");
+    })].join("\n");
+    const a = document.createElement("a");
+    a.href = "data:text/csv;charset=utf-8," + encodeURIComponent(csv);
+    a.download = "note_views.csv"; a.click();
+  };
+}
+
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats, visitors, noteViews };

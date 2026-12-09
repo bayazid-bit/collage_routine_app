@@ -4,15 +4,19 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:image_picker/image_picker.dart';
 import 'analytics.dart';
+import 'services.dart';
 import 'constants.dart';
 import 'notifications.dart';
 import 'profiles.dart';
 
 /// Limits chosen to stay inside the free Firebase quota (see the guide).
-const kMaxGroupMembers = 30;
-const kMaxMessageLength = 500;
+const kMaxGroupMembers = 50;
+const kMaxMessageLength = 1000;
 const _pageSize = 40;
+
+const kReactions = ['❤️', '😂', '😮', '😢', '😡', '👍'];
 
 void _say(BuildContext c, String t) {
   if (c.mounted) ScaffoldMessenger.of(c).showSnackBar(SnackBar(content: Text(t)));
