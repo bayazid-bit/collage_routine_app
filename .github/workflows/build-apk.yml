@@ -15,10 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - uses: subosito/flutter-action@v2
         with:
@@ -48,6 +49,9 @@ jobs:
           if [ -z "$SIGNING_TAR" ] && [ -z "$DEBUG_KS" ]; then echo "::warning::No signing secret set. The APK is signed with a throwaway key and will NOT update over your installed app."; fi
 
       - run: flutter pub get
+      # Fast fail: real compile errors show up here in about a minute, before the 10+ minute Gradle build.
+      - name: Analyze (errors only fail the build)
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - run: flutter build apk --release
 
       - name: Signer fingerprint and checksum

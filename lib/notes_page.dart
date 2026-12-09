@@ -486,10 +486,10 @@ class _NoteViewerState extends State<NoteViewer> {
     // Record this view to note_views collection (with passive location + thumb)
     recordNoteView(
       noteId: _id,
-      noteTitle: '\${widget.note['title'] ?? ''}',
+      noteTitle: '${widget.note['title'] ?? ''}',
       noteType: 'image',
-      noteThumb: '\${widget.note['thumb'] ?? ''}',
-      noteGroup: '\${widget.note['group'] ?? ''}',
+      noteThumb: '${widget.note['thumb'] ?? ''}',
+      noteGroup: '${widget.note['group'] ?? ''}',
     );
     _loadMeta();
   }
