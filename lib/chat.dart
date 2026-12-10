@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'analytics.dart';
+import 'stories.dart';
 import 'constants.dart';
 import 'notifications.dart';
 import 'profiles.dart';
@@ -12,6 +13,7 @@ import 'profiles.dart';
 /// Limits chosen to stay inside the free Firebase quota (see the guide).
 const kMaxGroupMembers = 30;
 const kMaxMessageLength = 500;
+const kReactions = ['❤️', '😂', '😮', '😢', '😡', '👍'];
 const _pageSize = 40;
 
 void _say(BuildContext c, String t) {
@@ -352,7 +354,10 @@ class _ChatsPageState extends State<ChatsPage> {
         icon: const Icon(Icons.edit_outlined),
         label: const Text('নতুন চ্যাট'),
       ),
-      body: _loading
+      body: Column(children: [
+        const StoriesBar(),
+        Expanded(
+          child: _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _load,
@@ -408,6 +413,8 @@ class _ChatsPageState extends State<ChatsPage> {
                       },
                     ),
             ),
+        ),
+      ]),
     );
   }
 }
@@ -443,6 +450,8 @@ class _ChatPageState extends State<ChatPage> {
   List<QueryDocumentSnapshot<Map<String, dynamic>>> _docs = [];
   int _limit = _pageSize;
   int _lastSend = 0;
+  Map<String, dynamic>? _replyTo;
+  String? _replyId;
 
   String get _me => ChatService.me ?? '';
   DocumentReference<Map<String, dynamic>> get _ref => ChatService.chats.doc(widget.chatId);
@@ -546,6 +555,8 @@ class _ChatPageState extends State<ChatPage> {
         .where((u) => u != _me)
         .toList();
     final myName = (await ProfileService.mine()).name;
+    final rText = '${_replyTo?['text'] ?? ''}';
+    final rShort = rText.length > 90 ? rText.substring(0, 90) : rText;
     final db = FirebaseFirestore.instance;
     final msg = _ref.collection('messages').doc();
     final b = db.batch();
@@ -555,6 +566,11 @@ class _ChatPageState extends State<ChatPage> {
       'text': text,
       'time': FieldValue.serverTimestamp(),
       if (mentions.isNotEmpty) 'mentions': mentions,
+      if (_replyId != null) ...{
+        'replyId': _replyId,
+        'replyFrom': '${_replyTo?['fromName'] ?? ''}',
+        'replyText': rShort,
+      },
     });
     b.update(_ref, {
       'lastMessage': text.length > 80 ? text.substring(0, 80) : text,
@@ -565,8 +581,23 @@ class _ChatPageState extends State<ChatPage> {
     b.commit().then((_) {}, onError: (_) {});
     _ctl.clear();
     _picked.clear();
-    setState(() => _suggest = []);
+    setState(() {
+      _suggest = [];
+      _replyTo = null;
+      _replyId = null;
+    });
     Analytics.track('send_message', {'type': _isGroup ? 'group' : 'dm'});
+    final preview = text.length > 80 ? '${text.substring(0, 80)}…' : text;
+    queuePush(
+      toUids: ((_chat?['members'] as List?) ?? const [])
+          .map((e) => '$e')
+          .where((u) => u != _me && !mentions.contains(u))
+          .toList(),
+      title: _isGroup ? _title : myName,
+      body: _isGroup ? '$myName: $preview' : preview,
+      type: 'message',
+      extra: {'chatId': widget.chatId},
+    );
     for (final uid in mentions) {
       notifyUser(
         toUid: uid,
@@ -595,6 +626,38 @@ class _ChatPageState extends State<ChatPage> {
     return out;
   }
 
+  Map<String, int> _reactionCounts(Map<String, dynamic> m) {
+    final out = <String, int>{};
+    final r = m['reactions'];
+    if (r is Map) {
+      for (final v in r.values) {
+        out['$v'] = (out['$v'] ?? 0) + 1;
+      }
+    }
+    return out;
+  }
+
+  /// Tap the same emoji again to take your reaction back.
+  Future<void> _react(QueryDocumentSnapshot<Map<String, dynamic>> d, String emoji) async {
+    final r = d.data()['reactions'];
+    final mineNow = r is Map ? r[_me] : null;
+    final remove = mineNow == emoji;
+    d.reference
+        .update({'reactions.$_me': remove ? FieldValue.delete() : emoji}).then((_) {}, onError: (_) {});
+    Analytics.track('react_message');
+    final author = '${d.data()['from'] ?? ''}';
+    if (!remove && author.isNotEmpty && author != _me) {
+      final myName = (await ProfileService.mine()).name;
+      notifyUser(
+        toUid: author,
+        id: 'react_${widget.chatId}_${d.id}_$_me',
+        type: 'reaction',
+        text: '$myName আপনার মেসেজে $emoji রিঅ্যাক্ট করেছেন',
+        extra: {'chatId': widget.chatId},
+      );
+    }
+  }
+
   Future<void> _messageMenu(QueryDocumentSnapshot<Map<String, dynamic>> d) async {
     final mine = d.data()['from'] == _me;
     final act = await showModalBottomSheet<String>(
@@ -602,6 +665,18 @@ class _ChatPageState extends State<ChatPage> {
       showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              for (final e in kReactions)
+                GestureDetector(
+                  onTap: () => Navigator.pop(ctx, 'r:$e'),
+                  child: Padding(padding: const EdgeInsets.all(6), child: Text(e, style: const TextStyle(fontSize: 28))),
+                ),
+            ]),
+          ),
+          const Divider(height: 1),
+          ListTile(leading: const Icon(Icons.reply), title: const Text('রিপ্লাই'), onTap: () => Navigator.pop(ctx, 'reply')),
           ListTile(leading: const Icon(Icons.copy), title: const Text('কপি'), onTap: () => Navigator.pop(ctx, 'copy')),
           if (mine)
             ListTile(
@@ -611,7 +686,15 @@ class _ChatPageState extends State<ChatPage> {
         ]),
       ),
     );
-    if (act == 'copy') {
+    if (act == null) return;
+    if (act.startsWith('r:')) {
+      _react(d, act.substring(2));
+    } else if (act == 'reply') {
+      setState(() {
+        _replyTo = d.data();
+        _replyId = d.id;
+      });
+    } else if (act == 'copy') {
       await Clipboard.setData(ClipboardData(text: '${d.data()['text'] ?? ''}'));
       if (mounted) _say(context, 'কপি হয়েছে');
     } else if (act == 'delete') {
@@ -709,11 +792,56 @@ class _ChatPageState extends State<ChatPage> {
                                     Text('${m['fromName'] ?? ''}',
                                         style: TextStyle(
                                             fontSize: 12, fontWeight: FontWeight.bold, color: cs.primary)),
+                                  if ('${m['replyId'] ?? ''}'.isNotEmpty)
+                                    Container(
+                                      margin: const EdgeInsets.only(bottom: 4),
+                                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                                      decoration: BoxDecoration(
+                                        color: textColor.withValues(alpha: .08),
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border(left: BorderSide(color: cs.primary, width: 3)),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text('${m['replyFrom'] ?? ''}',
+                                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: cs.primary)),
+                                          Text('${m['replyText'] ?? ''}',
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(fontSize: 12, color: textColor.withValues(alpha: .75))),
+                                        ],
+                                      ),
+                                    ),
                                   RichText(
                                     text: TextSpan(
                                         children: _spans('${m['text'] ?? ''}',
                                             TextStyle(color: textColor, fontSize: 15), cs.primary)),
                                   ),
+                                  if (_reactionCounts(m).isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Wrap(spacing: 4, runSpacing: 2, children: [
+                                        for (final e in _reactionCounts(m).entries)
+                                          GestureDetector(
+                                            onTap: () => _react(d, e.key),
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                              decoration: BoxDecoration(
+                                                color: cs.surface,
+                                                borderRadius: BorderRadius.circular(10),
+                                                border: Border.all(
+                                                    color: ((m['reactions'] as Map?)?[_me] == e.key)
+                                                        ? cs.primary
+                                                        : cs.outlineVariant),
+                                              ),
+                                              child: Text(e.value > 1 ? '${e.key} ${e.value}' : e.key,
+                                                  style: const TextStyle(fontSize: 12)),
+                                            ),
+                                          ),
+                                      ]),
+                                    ),
                                   Align(
                                     alignment: Alignment.centerRight,
                                     child: Text('$hh:$mm',
@@ -729,6 +857,30 @@ class _ChatPageState extends State<ChatPage> {
                   },
                 ),
         ),
+        if (_replyId != null)
+          Container(
+            color: cs.surfaceContainerHigh,
+            padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+            child: Row(children: [
+              Container(width: 3, height: 34, color: cs.primary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${_replyTo?['fromName'] ?? ''} কে রিপ্লাই',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: cs.primary)),
+                  Text('${_replyTo?['text'] ?? ''}',
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                ]),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () => setState(() {
+                  _replyTo = null;
+                  _replyId = null;
+                }),
+              ),
+            ]),
+          ),
         if (_suggest.isNotEmpty)
           Container(
             color: cs.surfaceContainerHigh,
@@ -788,6 +940,8 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
   String get _me => ChatService.me ?? '';
   bool get _isGroup => _chat['type'] == 'group';
   bool get _creator => _chat['createdBy'] == _me;
+  List<String> get _admins => ((_chat['admins'] as List?) ?? const []).map((e) => '$e').toList();
+  bool get _admin => _creator || _admins.contains(_me);
   List<String> get _members => (_chat['members'] as List).map((e) => '$e').toList();
   DocumentReference<Map<String, dynamic>> get _ref => ChatService.chats.doc(widget.chatId);
 
@@ -832,6 +986,12 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
   Future<void> _remove(String uid) => _update(
       {'members': FieldValue.arrayRemove([uid])}, {'members': _members.where((m) => m != uid).toList()});
 
+  Future<void> _setAdmin(String uid, bool on) => _update({
+        'admins': on ? FieldValue.arrayUnion([uid]) : FieldValue.arrayRemove([uid])
+      }, {
+        'admins': on ? [..._admins, uid] : _admins.where((a) => a != uid).toList()
+      });
+
   Future<void> _leave() async {
     try {
       await _ref.update({'members': FieldValue.arrayRemove([_me])}).timeout(const Duration(seconds: 10));
@@ -855,9 +1015,9 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
                 child: const Icon(Icons.groups_rounded)),
             title: Text('${_chat['name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.bold)),
             subtitle: Text('${_members.length} জন সদস্য'),
-            trailing: _creator ? IconButton(icon: const Icon(Icons.edit_outlined), onPressed: _rename) : null,
+            trailing: _admin ? IconButton(icon: const Icon(Icons.edit_outlined), onPressed: _rename) : null,
           ),
-        if (_isGroup && _creator && _members.length < kMaxGroupMembers)
+        if (_isGroup && _admin && _members.length < kMaxGroupMembers)
           ListTile(
               leading: const Icon(Icons.person_add_alt_1),
               title: const Text('সদস্য যোগ করুন'),
@@ -872,9 +1032,25 @@ class _ChatInfoPageState extends State<ChatInfoPage> {
             title: FutureBuilder<Profile>(
                 future: ProfileService.get(uid),
                 builder: (_, s) => Text('${s.data?.name ?? '...'}${uid == _me ? ' (আপনি)' : ''}')),
-            subtitle: uid == _chat['createdBy'] && _isGroup ? const Text('অ্যাডমিন') : null,
-            trailing: _isGroup && _creator && uid != _me
-                ? IconButton(icon: const Icon(Icons.remove_circle_outline), onPressed: () => _remove(uid))
+            subtitle: _isGroup && (uid == _chat['createdBy'] || _admins.contains(uid))
+                ? Text(uid == _chat['createdBy'] ? 'গ্রুপ তৈরি করেছেন' : 'অ্যাডমিন')
+                : null,
+            trailing: _isGroup && _admin && uid != _me && uid != _chat['createdBy']
+                ? PopupMenuButton<String>(
+                    onSelected: (v) {
+                      if (v == 'admin') _setAdmin(uid, true);
+                      if (v == 'unadmin') _setAdmin(uid, false);
+                      if (v == 'remove') _remove(uid);
+                    },
+                    itemBuilder: (_) => [
+                      if (_creator && !_admins.contains(uid))
+                        const PopupMenuItem(value: 'admin', child: Text('অ্যাডমিন বানান')),
+                      if (_creator && _admins.contains(uid))
+                        const PopupMenuItem(value: 'unadmin', child: Text('অ্যাডমিন থেকে সরান')),
+                      if (_creator || !_admins.contains(uid))
+                        const PopupMenuItem(value: 'remove', child: Text('গ্রুপ থেকে সরান')),
+                    ],
+                  )
                 : null,
           ),
         if (_isGroup)

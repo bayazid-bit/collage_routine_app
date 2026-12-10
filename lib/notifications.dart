@@ -48,13 +48,65 @@ Future<void> notifyUser({
     _fire(db.collection('push_queue').add({
       'toUid': toUid,
       'fromUid': me.uid,
-      'title': type == 'mention' ? 'নতুন মেনশন' : 'নতুন লাইক',
+      'title': _pushTitle(type),
       'body': text,
       'type': type,
       'time': FieldValue.serverTimestamp(),
       for (final e in extra.entries) e.key: '${e.value}',
     }));
   }
+}
+
+String _pushTitle(String type) {
+  switch (type) {
+    case 'mention':
+      return 'নতুন মেনশন';
+    case 'comment':
+      return 'নতুন কমেন্ট';
+    case 'reaction':
+      return 'নতুন রিঅ্যাকশন';
+    case 'message':
+      return 'নতুন মেসেজ';
+    default:
+      return 'নতুন লাইক';
+  }
+}
+
+IconData _kindIcon(String kind) {
+  switch (kind) {
+    case 'like':
+      return Icons.favorite;
+    case 'comment':
+      return Icons.mode_comment;
+    case 'reaction':
+      return Icons.emoji_emotions;
+    case 'message':
+      return Icons.chat_bubble;
+    default:
+      return Icons.alternate_email;
+  }
+}
+
+/// One push-queue entry for several people at once (used for chat messages).
+/// Costs a single write, and only when push alerts are switched on in the admin panel.
+void queuePush({
+  required List<String> toUids,
+  required String title,
+  required String body,
+  required String type,
+  Map<String, dynamic> extra = const {},
+}) {
+  final me = FirebaseAuth.instance.currentUser;
+  if (!Features.push || me == null || toUids.isEmpty) return;
+  _fire(FirebaseFirestore.instance.collection('push_queue').add({
+    'toUids': toUids.take(50).toList(),
+    'fromUid': me.uid,
+    'title': title,
+    'body': body,
+    'type': type,
+    'time': FieldValue.serverTimestamp(),
+    for (final e in extra.entries) e.key: '${e.value}',
+  }));
 }
 
 void openNotifications() => navigatorKey.currentState
@@ -78,9 +130,9 @@ class PendingOpen {
     if (nav == null) return;
     final type = '${d['type'] ?? ''}';
     final chatId = '${d['chatId'] ?? ''}';
-    if (type == 'mention' && chatId.isNotEmpty) {
+    if ((type == 'mention' || type == 'message' || type == 'reaction') && chatId.isNotEmpty) {
       nav.push(MaterialPageRoute(builder: (_) => ChatPage(chatId: chatId)));
-    } else if (type == 'like' || type == 'mention') {
+    } else {
       nav.push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
     }
   }
@@ -219,7 +271,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
         (row['names'] as List<String>).add('${n['fromName'] ?? ''}');
         (row['uids'] as List<String>).add('${n['fromUid'] ?? ''}');
       } else {
-        rows.add({'kind': 'mention', 'first': n});
+        rows.add({'kind': '${n['type'] ?? 'mention'}', 'first': n});
       }
     }
     return Scaffold(
@@ -258,6 +310,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           title = '${n['text'] ?? ''}';
                           sub = null;
                           onTap = () {
+                            final nid = '${n['noteId'] ?? ''}';
+                            if (nid.isNotEmpty) {
+                              _openNote(nid);
+                              return;
+                            }
                             final c = '${n['chatId'] ?? ''}';
                             if (c.isNotEmpty) {
                               Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatPage(chatId: c)));
@@ -269,7 +326,7 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           leading: UserAvatar(uid: '${n['fromUid'] ?? ''}', size: 42),
                           title: Text(title, style: TextStyle(fontWeight: isNew ? FontWeight.bold : FontWeight.normal)),
                           subtitle: Text([if (sub != null) sub, timeAgoBn(n['time'])].join(' • ')),
-                          trailing: Icon(r['kind'] == 'like' ? Icons.favorite : Icons.alternate_email,
+                          trailing: Icon(_kindIcon('${r['kind']}'),
                               color: r['kind'] == 'like' ? Colors.redAccent : cs.primary, size: 20),
                           onTap: onTap,
                         );
