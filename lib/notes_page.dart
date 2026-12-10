@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:io' show Directory, File;
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +13,7 @@ import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'constants.dart';
 import 'analytics.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'features.dart';
 import 'notifications.dart';
@@ -90,13 +93,32 @@ class _NotesPageState extends State<NotesPage> {
   }
 
   Future<void> _post() async {
+    final kind = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('ছবি নোট'),
+              subtitle: const Text('ক্যামেরা বা গ্যালারি থেকে'),
+              onTap: () => Navigator.pop(ctx, 'image')),
+          ListTile(
+              leading: const Icon(Icons.picture_as_pdf_outlined),
+              title: const Text('PDF নোট'),
+              subtitle: const Text('সর্বোচ্চ ৬০০ KB'),
+              onTap: () => Navigator.pop(ctx, 'pdf')),
+        ]),
+      ),
+    );
+    if (kind == null || !mounted) return;
     final r = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: _PostSheet(group: _group),
+        child: kind == 'pdf' ? _PdfPostSheet(group: _group) : _PostSheet(group: _group),
       ),
     );
     if (r != null && mounted) {
@@ -197,7 +219,7 @@ class _NotesPageState extends State<NotesPage> {
   }
 
   Widget _tile(BuildContext context, Map<String, dynamic> n) {
-    final bytes = _decode(n['thumb']);
+    final bytes = n['type'] == 'pdf' ? null : _decode(n['thumb']);
     final title = '${n['title'] ?? ''}'.trim();
     return GestureDetector(
       onTap: () => Navigator.of(context)
@@ -208,7 +230,12 @@ class _NotesPageState extends State<NotesPage> {
           fit: StackFit.expand,
           children: [
             bytes == null
-                ? Container(color: Colors.black12, child: const Icon(Icons.broken_image))
+                ? Container(
+                    color: n['type'] == 'pdf' ? const Color(0xFFFEE2E2) : Colors.black12,
+                    child: Center(
+                        child: Icon(n['type'] == 'pdf' ? Icons.picture_as_pdf_rounded : Icons.broken_image,
+                            size: n['type'] == 'pdf' ? 56 : 24,
+                            color: n['type'] == 'pdf' ? const Color(0xFFDC2626) : null)))
                 : Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
             Positioned(
               left: 0,
@@ -456,6 +483,162 @@ class _PostSheetState extends State<_PostSheet> {
   }
 }
 
+/// Bottom sheet to post a PDF. Stored inside Firestore like the pictures, so the limit is ~600 KB.
+class _PdfPostSheet extends StatefulWidget {
+  final String group;
+  const _PdfPostSheet({required this.group});
+  @override
+  State<_PdfPostSheet> createState() => _PdfPostSheetState();
+}
+
+class _PdfPostSheetState extends State<_PdfPostSheet> {
+  static const _maxBytes = 600 * 1024;
+  final _title = TextEditingController();
+  DateTime _date = DateTime.now();
+  Uint8List? _bytes;
+  String _name = '';
+  bool _busy = false;
+  String _msg = '';
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pick() async {
+    try {
+      final dynamic r = await FilePicker.pickFiles(type: FileType.custom, allowedExtensions: ['pdf']);
+      final List list = r == null ? [] : (r as List);
+      if (list.isEmpty) return;
+      final PlatformFile f = list.first as PlatformFile;
+      final Uint8List bytes = await f.readAsBytes();
+      if (!mounted) return;
+      if (bytes.length > _maxBytes) {
+        setState(() => _msg = 'PDF ফাইল ৬০০ KB এর বেশি বড়। ছোট (compress) করে আবার দিন।');
+        return;
+      }
+      setState(() {
+        _bytes = bytes;
+        _name = f.name;
+        _msg = '';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _msg = 'PDF নেওয়া যায়নি।');
+    }
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: now.subtract(const Duration(days: 60)),
+      lastDate: now.add(const Duration(days: 1)),
+    );
+    if (d != null) setState(() => _date = d);
+  }
+
+  Future<void> _post() async {
+    final u = FirebaseAuth.instance.currentUser;
+    final bytes = _bytes;
+    if (u == null || bytes == null) return;
+    setState(() {
+      _busy = true;
+      _msg = 'আপলোড হচ্ছে...';
+    });
+    final db = FirebaseFirestore.instance;
+    final myName = (await ProfileService.mine()).name;
+    var queued = false;
+    try {
+      final ref = db.collection('class_notes').doc();
+      final title = _title.text.trim();
+      final b = db.batch();
+      b.set(ref, {
+        'group': widget.group,
+        'date': ymd(_date),
+        'title': title.isEmpty ? _name : title,
+        'type': 'pdf',
+        'fileName': _name,
+        'fileSize': bytes.length,
+        'thumb': '', // the security rules require this field on every note
+        'createdAt': FieldValue.serverTimestamp(),
+        'uid': u.uid,
+        'by': myName,
+        'likes': 0,
+        'views': 0,
+      });
+      b.set(db.collection('class_note_images').doc(ref.id),
+          {'data': 'data:application/pdf;base64,${base64Encode(bytes)}'});
+      try {
+        await b.commit().timeout(const Duration(seconds: 30));
+      } on TimeoutException {
+        queued = true; // saved on the phone, uploads when the connection is good
+      }
+      Analytics.track('post_note', {'pictures': 0, 'pdf': 1});
+      if (mounted) Navigator.pop(context, queued ? 'queued' : 'ok');
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _msg = 'পোস্ট করা যায়নি। আবার চেষ্টা করুন।';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('PDF নোট পোস্ট করুন', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4),
+          Text('${kGroups[widget.group]} এর সবাই এই PDF দেখতে ও সেভ করতে পারবে। সর্বোচ্চ ৬০০ KB।',
+              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
+          const SizedBox(height: 14),
+          TextField(
+            controller: _title,
+            decoration: const InputDecoration(labelText: 'বিষয় / শিরোনাম', border: OutlineInputBorder()),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pickDate,
+            icon: const Icon(Icons.event),
+            label: Text('তারিখ: ${dmy(ymd(_date))}'),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pick,
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            label: Text(_bytes == null ? 'PDF ফাইল বাছাই করুন' : '$_name (${(_bytes!.length / 1024).round()} KB)'),
+          ),
+          if (_msg.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(_msg, style: TextStyle(color: _busy ? cs.primary : cs.error)),
+            ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _busy || _bytes == null ? null : _post,
+              icon: _busy
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.cloud_upload_outlined),
+              label: const Text('পোস্ট করুন'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Full picture: pinch to zoom, save to gallery, report, and delete (own posts).
 class NoteViewer extends StatefulWidget {
   final Map<String, dynamic> note;
@@ -613,6 +796,10 @@ class _NoteViewerState extends State<NoteViewer> {
   Future<void> _save() async {
     final b = _bytes;
     if (b == null) return;
+    if (_isPdf) {
+      await _openPdf(b);
+      return;
+    }
     try {
       // putImageBytes asks for storage permission by itself when the phone needs it
       await Gal.putImageBytes(b, album: 'RGC Routine');
@@ -622,6 +809,47 @@ class _NoteViewerState extends State<NoteViewer> {
       _say('সেভ করা যায়নি। অনুমতি দিয়ে আবার চেষ্টা করুন।');
     }
   }
+
+  bool get _isPdf => '${widget.note['type'] ?? ''}' == 'pdf';
+
+  /// PDFs are opened through the phone's share sheet: pick "PDF viewer", "Drive" or "Files" to read or save it.
+  Future<void> _openPdf(Uint8List b) async {
+    try {
+      final raw = '${widget.note['fileName'] ?? widget.note['title'] ?? 'note'}';
+      final safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      final name = safe.toLowerCase().endsWith('.pdf') ? safe : '$safe.pdf';
+      final f = File('${Directory.systemTemp.path}/$name');
+      await f.writeAsBytes(b, flush: true);
+      Analytics.track('download_note');
+      await SharePlus.instance.share(ShareParams(
+        files: [XFile(f.path, mimeType: 'application/pdf')],
+        subject: '${widget.note['title'] ?? 'PDF'}',
+      ));
+    } catch (_) {
+      _say('PDF খোলা যায়নি।');
+    }
+  }
+
+  Widget _pdfCard(Uint8List b) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFEF4444), size: 84),
+            const SizedBox(height: 14),
+            Text('${widget.note['fileName'] ?? widget.note['title'] ?? 'PDF'}',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Text('${(b.length / 1024).round()} KB', style: const TextStyle(color: Colors.white70)),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              onPressed: () => _openPdf(b),
+              icon: const Icon(Icons.open_in_new),
+              label: const Text('PDF খুলুন / সেভ করুন'),
+            ),
+          ]),
+        ),
+      );
 
   Future<void> _report() async {
     final u = FirebaseAuth.instance.currentUser;
@@ -684,8 +912,10 @@ class _NoteViewerState extends State<NoteViewer> {
           return Column(
             children: [
               Expanded(
-                child: InteractiveViewer(
-                    maxScale: 6, child: Center(child: Image.memory(b, fit: BoxFit.contain))),
+                child: _isPdf
+                    ? _pdfCard(b)
+                    : InteractiveViewer(
+                        maxScale: 6, child: Center(child: Image.memory(b, fit: BoxFit.contain))),
               ),
               if (Features.likes)
                 Padding(
@@ -706,6 +936,12 @@ class _NoteViewerState extends State<NoteViewer> {
                     Text('$_views', style: const TextStyle(color: Colors.white70)),
                   ]),
                 ),
+              TextButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => NoteCommentsPage(noteId: _id, note: widget.note))),
+                icon: const Icon(Icons.mode_comment_outlined, color: Colors.white70),
+                label: const Text('কমেন্ট দেখুন ও লিখুন', style: TextStyle(color: Colors.white70)),
+              ),
               Padding(
                 padding: const EdgeInsets.all(10),
                 child: Text('পোস্ট করেছেন: ${_by(widget.note)}',
@@ -715,6 +951,198 @@ class _NoteViewerState extends State<NoteViewer> {
           );
         },
       ),
+    );
+  }
+}
+
+/// Comments on a note (picture or PDF). Loaded once (max 100) to save reads; the list refreshes after you post.
+class NoteCommentsPage extends StatefulWidget {
+  final String noteId;
+  final Map<String, dynamic> note;
+  const NoteCommentsPage({super.key, required this.noteId, required this.note});
+  @override
+  State<NoteCommentsPage> createState() => _NoteCommentsPageState();
+}
+
+class _NoteCommentsPageState extends State<NoteCommentsPage> {
+  final _ctl = TextEditingController();
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _docs = [];
+  bool _loading = true, _failed = false, _sending = false;
+
+  CollectionReference<Map<String, dynamic>> get _col =>
+      FirebaseFirestore.instance.collection('class_notes').doc(widget.noteId).collection('comments');
+  String get _me => FirebaseAuth.instance.currentUser?.uid ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    Analytics.track('open_note_comments');
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  void _say(String t) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
+  }
+
+  Future<void> _load() async {
+    try {
+      final s = await _col.orderBy('time').limit(100).get().timeout(const Duration(seconds: 12));
+      if (mounted) {
+        setState(() {
+          _docs = s.docs;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
+    if (mounted) setState(() => _loading = false);
+  }
+
+  Future<void> _send() async {
+    final text = _ctl.text.trim();
+    final u = FirebaseAuth.instance.currentUser;
+    if (text.isEmpty || u == null || _sending) return;
+    if (text.length > 300) {
+      _say('কমেন্ট সর্বোচ্চ ৩০০ অক্ষর।');
+      return;
+    }
+    setState(() => _sending = true);
+    try {
+      final name = (await ProfileService.mine()).name;
+      final ref = _col.doc();
+      await ref.set({
+        'uid': u.uid,
+        'name': name,
+        'text': text,
+        'time': FieldValue.serverTimestamp(),
+      }).timeout(const Duration(seconds: 12));
+      _ctl.clear();
+      Analytics.track('comment_note');
+      notifyUser(
+        toUid: '${widget.note['uid'] ?? ''}',
+        id: 'comment_${widget.noteId}_${ref.id}',
+        type: 'comment',
+        text: '$name আপনার নোটে কমেন্ট করেছেন: ${text.length > 60 ? text.substring(0, 60) : text}',
+        extra: {'noteId': widget.noteId, 'noteTitle': '${widget.note['title'] ?? ''}'},
+      );
+      await _load();
+    } catch (_) {
+      _say('কমেন্ট পাঠানো যায়নি। ইন্টারনেট দেখুন।');
+    }
+    if (mounted) setState(() => _sending = false);
+  }
+
+  Future<void> _delete(QueryDocumentSnapshot<Map<String, dynamic>> d) async {
+    if (!await _confirm(context, 'কমেন্টটি মুছবেন?')) return;
+    try {
+      await d.reference.delete().timeout(const Duration(seconds: 10));
+      await _load();
+    } catch (_) {
+      _say('মোছা যায়নি।');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('কমেন্ট')),
+      body: Column(children: [
+        Expanded(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: _docs.isEmpty
+                      ? ListView(children: [
+                          const SizedBox(height: 120),
+                          Icon(Icons.mode_comment_outlined, size: 56, color: cs.outline),
+                          const SizedBox(height: 10),
+                          Center(
+                              child: Text(_failed ? 'লোড করা যায়নি। নিচে টেনে আবার চেষ্টা করুন।' : 'এখনো কোনো কমেন্ট নেই',
+                                  style: TextStyle(color: cs.outline))),
+                        ])
+                      : ListView.builder(
+                          padding: const EdgeInsets.all(10),
+                          itemCount: _docs.length,
+                          itemBuilder: (_, i) {
+                            final d = _docs[i];
+                            final m = d.data();
+                            final mine = '${m['uid']}' == _me;
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                UserAvatar(uid: '${m['uid'] ?? ''}', size: 34),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Container(
+                                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                                    decoration: BoxDecoration(
+                                      color: mine ? cs.primaryContainer : cs.surfaceContainerHigh,
+                                      borderRadius: BorderRadius.circular(14),
+                                    ),
+                                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Row(children: [
+                                        Expanded(
+                                          child: Text('${m['name'] ?? ''}',
+                                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: cs.primary)),
+                                        ),
+                                        Text(timeAgoBn(m['time']), style: TextStyle(fontSize: 10, color: cs.outline)),
+                                      ]),
+                                      const SizedBox(height: 2),
+                                      Text('${m['text'] ?? ''}', style: const TextStyle(fontSize: 14)),
+                                    ]),
+                                  ),
+                                ),
+                                if (mine)
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: Icon(Icons.delete_outline, size: 18, color: cs.error),
+                                    onPressed: () => _delete(d),
+                                  ),
+                              ]),
+                            );
+                          },
+                        ),
+                ),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 6, 8),
+            child: Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: _ctl,
+                  minLines: 1,
+                  maxLines: 3,
+                  maxLength: 300,
+                  decoration: InputDecoration(
+                    counterText: '',
+                    hintText: 'কমেন্ট লিখুন...',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filled(
+                onPressed: _sending ? null : _send,
+                icon: _sending
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.send_rounded),
+              ),
+            ]),
+          ),
+        ),
+      ]),
     );
   }
 }
