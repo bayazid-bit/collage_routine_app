@@ -1,133 +1,70 @@
-/// services.dart
-/// Passive-first location: tries passive → last-known → network, never GPS.
-/// Each location fix is tagged with 'locSource' so the admin knows exactly
-/// where it came from (passive / last_known / network / none).
-/// Also includes RoutineCache: prefetches ALL class routines for offline use.
-library;
-
-import 'dart:convert';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'constants.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'profiles.dart';
 
-// ══════════════════════════════════════════════════════════════════════
-//  LocationResult — wraps a fix together with its source label
-// ══════════════════════════════════════════════════════════════════════
+/// Where a saved location came from. This is stored with every fix (field locSource)
+/// so the admin panel can show it.
+///  passive : a fix Android already had (made by another app), at most 15 minutes old.
+///            We ask for nothing: no battery use, no waiting.
+///  active  : no fresh fix existed, so we asked once (low power: cell towers / Wi-Fi, never GPS).
+///  stale   : the active request failed, so an older saved fix was used (age in locAgeMin).
+///  none    : no permission or no fix at all.
 class LocationResult {
-  final double lat;
-  final double lng;
-  final double accuracy; // metres
-  final String source;   // 'passive' | 'last_known' | 'network' | 'none'
-
-  const LocationResult({
-    required this.lat,
-    required this.lng,
-    required this.accuracy,
-    required this.source,
-  });
+  final double lat, lng, accuracy;
+  final String source;
+  final int ageMin;
+  const LocationResult(this.lat, this.lng, this.accuracy, this.source, this.ageMin);
 
   Map<String, dynamic> toMap() => {
         'lat': lat,
         'lng': lng,
         'locAccuracy': accuracy,
         'locSource': source,
+        if (source == 'stale') 'locAgeMin': ageMin,
       };
 }
 
-// ══════════════════════════════════════════════════════════════════════
-//  _bestPosition  —  passive → last-known → network cascade
-//
-//  PASSIVE   : Android uses fixes already made by other apps/services.
-//              Zero extra battery. No visible activity. Best UX.
-//              LocationAccuracy.lowest triggers the passive provider.
-//
-//  LAST-KNOWN: Whatever coordinate Android cached last. Can be stale
-//              (hours / days). We accept it only if accuracy < 3 000 m.
-//
-//  NETWORK   : Cell-tower + Wi-Fi triangulation. ~100 m – 2 km.
-//              Slightly more battery but still much cheaper than GPS.
-//
-//  We NEVER request GPS (LocationAccuracy.high / best). The user is a
-//  student opening a class-schedule app — GPS is overkill and drains
-//  the battery visibly.
-// ══════════════════════════════════════════════════════════════════════
+int _ageMin(Position p) {
+  final DateTime? t = p.timestamp;
+  return t == null ? 99999 : DateTime.now().difference(t).inMinutes;
+}
+
+/// Best-effort coarse location, passive first. Never asks for permission by itself.
+/// Returns null when location is off or unavailable; callers must work without it.
 Future<LocationResult?> _bestPosition() async {
-  // Guard: check permission without requesting it
-  LocationPermission perm;
   try {
-    perm = await Geolocator.checkPermission();
+    final perm = await Geolocator.checkPermission();
+    if (perm != LocationPermission.whileInUse && perm != LocationPermission.always) return null;
   } catch (_) {
     return null;
   }
-  if (perm == LocationPermission.denied ||
-      perm == LocationPermission.deniedForever) {
-    return null;
+  Position? cached;
+  try {
+    cached = await Geolocator.getLastKnownPosition();
+  } catch (_) {}
+  if (cached != null && _ageMin(cached) <= 15 && cached.accuracy <= 3000) {
+    return LocationResult(cached.latitude, cached.longitude, cached.accuracy, 'passive', _ageMin(cached));
   }
-
-  // ── 1. PASSIVE ────────────────────────────────────────────────────
   try {
     final p = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.lowest, // triggers Android passive provider
-        timeLimit: Duration(seconds: 4),
-      ),
-    );
-    // Accept passive fix only if accuracy is reasonable
-    if (p.accuracy < 3000) {
-      return LocationResult(
-        lat: p.latitude,
-        lng: p.longitude,
-        accuracy: p.accuracy,
-        source: 'passive',
-      );
-    }
+        locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low, timeLimit: Duration(seconds: 8)));
+    return LocationResult(p.latitude, p.longitude, p.accuracy, 'active', 0);
   } catch (_) {}
-
-  // ── 2. LAST-KNOWN ─────────────────────────────────────────────────
-  try {
-    final p = await Geolocator.getLastKnownPosition();
-    if (p != null && p.accuracy < 3000) {
-      return LocationResult(
-        lat: p.latitude,
-        lng: p.longitude,
-        accuracy: p.accuracy,
-        source: 'last_known',
-      );
-    }
-  } catch (_) {}
-
-  // ── 3. NETWORK (cell/Wi-Fi) ───────────────────────────────────────
-  try {
-    final p = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.low, // network, not GPS
-        timeLimit: Duration(seconds: 8),
-      ),
-    );
-    return LocationResult(
-      lat: p.latitude,
-      lng: p.longitude,
-      accuracy: p.accuracy,
-      source: 'network',
-    );
-  } catch (_) {}
-
+  if (cached != null && _ageMin(cached) <= 24 * 60) {
+    return LocationResult(cached.latitude, cached.longitude, cached.accuracy, 'stale', _ageMin(cached));
+  }
   return null;
 }
 
-// ══════════════════════════════════════════════════════════════════════
-//  Dismissed notices (unchanged)
-// ══════════════════════════════════════════════════════════════════════
 class Dismissed {
   static const _k = 'dismissed_notices';
   static Future<Set<String>> load() async =>
-      ((await SharedPreferences.getInstance()).getStringList(_k) ?? [])
-          .toSet();
+      ((await SharedPreferences.getInstance()).getStringList(_k) ?? []).toSet();
   static Future<void> add(String id) async {
     final p = await SharedPreferences.getInstance();
     final s = (p.getStringList(_k) ?? []).toSet()..add(id);
@@ -135,13 +72,19 @@ class Dismissed {
   }
 }
 
-// ══════════════════════════════════════════════════════════════════════
-//  recordNoticeRead  — now also saves locSource
-// ══════════════════════════════════════════════════════════════════════
+/// Tells the admin this user saw the notice. Location is optional (coarse).
+/// Offline writes are queued by Firestore and sent when online.
 Future<void> recordNoticeRead(String noticeId) async {
   final u = FirebaseAuth.instance.currentUser;
   if (u == null) return;
-  final loc = await _bestPosition();
+  LocationResult? loc;
+  try {
+    var p = await Geolocator.checkPermission();
+    if (p == LocationPermission.denied) {
+      p = await Geolocator.requestPermission();
+    }
+    loc = await _bestPosition();
+  } catch (_) {}
   FirebaseFirestore.instance
       .collection('notice_reads')
       .doc('${noticeId}_${u.uid}')
@@ -155,129 +98,25 @@ Future<void> recordNoticeRead(String noticeId) async {
   });
 }
 
-// ══════════════════════════════════════════════════════════════════════
-//  recordNoteView — called when a user opens a class note or PDF
-//  Saves: noteId, noteTitle, noteType (image/pdf), noteThumb,
-//         uid, name, time, lat, lng, locSource, accuracy
-//  Admin can query note_views collection to see who opened what, with
-//  the thumbnail for visual reference.
-// ══════════════════════════════════════════════════════════════════════
-Future<void> recordNoteView({
-  required String noteId,
-  required String noteTitle,
-  String noteType = 'image',
-  String? noteThumb,     // base64 thumb already in Firestore — just re-use
-  String? noteGroup,
-}) async {
-  final u = FirebaseAuth.instance.currentUser;
-  if (u == null) return;
-  final db = FirebaseFirestore.instance;
-  final customName = await ProfileService.customName(u.uid);
-  final loc = await _bestPosition();
-
-  // Avoid duplicate view events (same user, same note, within 30 minutes)
-  final p = await SharedPreferences.getInstance();
-  final key = 'nv_${u.uid}_$noteId';
-  final lastMs = p.getInt(key) ?? 0;
-  final nowMs = DateTime.now().millisecondsSinceEpoch;
-  if (nowMs - lastMs < 30 * 60 * 1000) return; // <30 min ago — skip
-  await p.setInt(key, nowMs);
-
-  db.collection('note_views').add({
-    'noteId': noteId,
-    'noteTitle': noteTitle,
-    'noteType': noteType,
-    'noteGroup': noteGroup,
-    if (noteThumb != null && noteThumb.isNotEmpty) 'noteThumb': noteThumb,
-    'userId': u.uid,
-    'name': customName ?? u.displayName ?? u.email,
-    'email': u.email,
-    'time': FieldValue.serverTimestamp(),
-    if (loc != null) ...loc.toMap(),
-    if (loc == null) 'locSource': 'none',
-  });
-}
-
-// ══════════════════════════════════════════════════════════════════════
-//  ALL-CLASS OFFLINE ROUTINE CACHE
-//  Prefetches every class's routine from Firestore server once every
-//  6 hours. Stored as JSON in SharedPreferences.
-//  Usage in routine screen:
-//    final rows = await RoutineCache.get(group) ?? [];
-// ══════════════════════════════════════════════════════════════════════
-class RoutineCache {
-  static const _tsKey = 'routine_cache_ts';
-  static const _prefetchIntervalHours = 6;
-
-  static Future<List<Map<String, dynamic>>?> get(String group) async {
-    final p = await SharedPreferences.getInstance();
-    final raw = p.getString('routine_cache_$group');
-    if (raw == null) return null;
-    try {
-      return (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static Future<void> save(
-      String group, List<Map<String, dynamic>> rows) async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('routine_cache_$group', jsonEncode(rows));
-  }
-
-  static Future<bool> isFresh() async {
-    final p = await SharedPreferences.getInstance();
-    final ts = p.getInt(_tsKey) ?? 0;
-    return DateTime.now().millisecondsSinceEpoch - ts <
-        _prefetchIntervalHours * 3600 * 1000;
-  }
-
-  static Future<void> prefetchAll() async {
-    if (await isFresh()) return;
-    try {
-      final snap = await FirebaseFirestore.instance
-          .collection('routine')
-          .get(const GetOptions(source: Source.server))
-          .timeout(const Duration(seconds: 30));
-      final byGroup = <String, List<Map<String, dynamic>>>{};
-      for (final doc in snap.docs) {
-        final d = doc.data();
-        final group = '${d['group'] ?? ''}';
-        if (group.isEmpty) continue;
-        byGroup.putIfAbsent(group, () => []).add({...d, '_id': doc.id});
-      }
-      for (final g in kGroups.keys) {
-        byGroup.putIfAbsent(g, () => []);
-      }
-      for (final entry in byGroup.entries) {
-        await save(entry.key, entry.value);
-      }
-      final p = await SharedPreferences.getInstance();
-      await p.setInt(
-          _tsKey, DateTime.now().millisecondsSinceEpoch);
-    } catch (_) {}
-  }
-}
-
-// ══════════════════════════════════════════════════════════════════════
-//  recordAppOpen — now stores locSource + accuracy
-// ══════════════════════════════════════════════════════════════════════
+/// Called once each time the app is opened (after login + location are OK).
+///  - users/{uid}: full name, email, photo, last seen, last location, openCount
+///  - app_opens/{auto id}: one log entry per open (time + location)
+///  - stats/app: totalOpens counter for the whole app
+/// Writes are not awaited, so they also work offline and sync later.
 Future<void> recordAppOpen() async {
   final u = FirebaseAuth.instance.currentUser;
   if (u == null) return;
   final db = FirebaseFirestore.instance;
 
   final loc = await _bestPosition();
+  // the name the student chose in their profile, and the address used for push alerts
   final customName = await ProfileService.customName(u.uid);
-
   String? token;
   try {
-    token = await FirebaseMessaging.instance
-        .getToken()
-        .timeout(const Duration(seconds: 6));
+    token = await FirebaseMessaging.instance.getToken().timeout(const Duration(seconds: 6));
   } catch (_) {}
 
+  // Which version of the app is this phone running, and did it just change?
   int build = 0;
   String version = '';
   var changed = false;
@@ -294,9 +133,7 @@ Future<void> recordAppOpen() async {
       changed = true;
       last = prev ?? 0;
       final pending = p.getInt('pending_update_to') ?? 0;
-      via = pending == build
-          ? 'in-app'
-          : (prev == null ? 'first_seen' : 'manual');
+      via = pending == build ? 'in-app' : (prev == null ? 'first_seen' : 'manual');
       await p.setInt(key, build);
       if (pending == build) await p.remove('pending_update_to');
     }
@@ -325,9 +162,7 @@ Future<void> recordAppOpen() async {
     if (token != null) 'fcmToken': token,
     'lastSeen': FieldValue.serverTimestamp(),
     'openCount': FieldValue.increment(1),
-    // ── location with source ──
     if (loc != null) ...loc.toMap(),
-    if (loc == null) 'locSource': 'none',
   }, SetOptions(merge: true));
 
   db.collection('app_opens').add({
@@ -342,6 +177,55 @@ Future<void> recordAppOpen() async {
   db.collection('stats').doc('app').set(
       {'totalOpens': FieldValue.increment(1)}, SetOptions(merge: true));
 
-  // Prefetch all routines for offline use
-  RoutineCache.prefetchAll();
+  prefetchAllRoutines(); // not awaited: runs in the background
+}
+
+/// Logs that this student opened a note (admin panel > Note views).
+/// At most one log per note per 30 minutes. Never blocks the screen.
+Future<void> recordNoteView({
+  required String noteId,
+  required String title,
+  required String type,
+  String? group,
+}) async {
+  final u = FirebaseAuth.instance.currentUser;
+  if (u == null) return;
+  try {
+    final p = await SharedPreferences.getInstance();
+    final key = 'nv_${u.uid}_$noteId';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - (p.getInt(key) ?? 0) < 30 * 60 * 1000) return;
+    await p.setInt(key, now);
+    final name = await ProfileService.customName(u.uid);
+    final loc = await _bestPosition();
+    FirebaseFirestore.instance.collection('note_views').add({
+      'noteId': noteId,
+      'noteTitle': title,
+      'noteType': type,
+      if (group != null && group.isNotEmpty) 'noteGroup': group,
+      'userId': u.uid,
+      'name': name ?? u.displayName ?? u.email,
+      'email': u.email,
+      'time': FieldValue.serverTimestamp(),
+      if (loc != null) ...loc.toMap(),
+      if (loc == null) 'locSource': 'none',
+    }).then((_) {}, onError: (_) {});
+  } catch (_) {}
+}
+
+/// Downloads every class's routine (and exam routine) once every 2 days while online.
+/// Firestore keeps the documents on the phone, so the routine screen can show ANY class
+/// offline (its normal queries are answered from this local copy). Costs one read per routine
+/// entry, so it is limited to once per 2 days.
+Future<void> prefetchAllRoutines() async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    final last = p.getInt('routine_prefetch_at') ?? 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - last < 48 * 3600 * 1000) return;
+    final db = FirebaseFirestore.instance;
+    await db.collection('routine').get(const GetOptions(source: Source.server)).timeout(const Duration(seconds: 40));
+    await db.collection('exams').get(const GetOptions(source: Source.server)).timeout(const Duration(seconds: 40));
+    await p.setInt('routine_prefetch_at', now);
+  } catch (_) {}
 }

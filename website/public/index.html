@@ -53,6 +53,8 @@ nav a.nav-dl{background:var(--accent);color:#fff;padding:8px 20px;border-radius:
 .screens-scroll::-webkit-scrollbar-thumb{background:rgba(255,255,255,.3);border-radius:4px}
 .screen-card{flex:0 0 auto;scroll-snap-align:center;width:170px;background:rgba(255,255,255,.12);border-radius:22px;overflow:hidden;border:1px solid rgba(255,255,255,.2);box-shadow:0 8px 24px rgba(0,0,0,.2)}
 .screen-card .screen-ph{height:300px;display:flex;align-items:center;justify-content:center;font-size:40px;background:rgba(0,0,0,.2)}
+.screen-card .screen-img{width:100%;height:300px;object-fit:cover;object-position:top;display:block}
+.screen-card .screen-img + .screen-ph{display:none}
 .screen-card .screen-lbl{color:#cdd8ff;font-size:12px;padding:8px;text-align:center;font-weight:600}
 
 /* TRUST BADGES */
@@ -144,23 +146,23 @@ footer a{color:var(--muted)}
 <section class="screens-wrap">
   <div class="screens-scroll">
     <div class="screen-card">
-      <div class="screen-ph">📅</div>
+      <img class="screen-img" src="/screenshots/1.jpg" alt="" loading="lazy" onerror="this.remove()"><div class="screen-ph">📅</div>
       <div class="screen-lbl">আজকের ক্লাস</div>
     </div>
     <div class="screen-card">
-      <div class="screen-ph">📢</div>
+      <img class="screen-img" src="/screenshots/2.jpg" alt="" loading="lazy" onerror="this.remove()"><div class="screen-ph">📢</div>
       <div class="screen-lbl">নোটিশ</div>
     </div>
     <div class="screen-card">
-      <div class="screen-ph">📝</div>
+      <img class="screen-img" src="/screenshots/3.jpg" alt="" loading="lazy" onerror="this.remove()"><div class="screen-ph">📝</div>
       <div class="screen-lbl">ক্লাস নোটস</div>
     </div>
     <div class="screen-card">
-      <div class="screen-ph">💬</div>
+      <img class="screen-img" src="/screenshots/4.jpg" alt="" loading="lazy" onerror="this.remove()"><div class="screen-ph">💬</div>
       <div class="screen-lbl">গ্রুপ চ্যাট</div>
     </div>
     <div class="screen-card">
-      <div class="screen-ph">📋</div>
+      <img class="screen-img" src="/screenshots/5.jpg" alt="" loading="lazy" onerror="this.remove()"><div class="screen-ph">📋</div>
       <div class="screen-lbl">পরীক্ষার রুটিন</div>
     </div>
   </div>
@@ -335,6 +337,7 @@ async function trackVisit() {
       city,
       userAgent: navigator.userAgent,
       referrer: document.referrer || "direct",
+      ref: new URLSearchParams(location.search).get("ref") || "",
       page: location.pathname,
       language: navigator.language,
       screen: `${screen.width}x${screen.height}`,

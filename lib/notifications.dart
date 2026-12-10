@@ -40,7 +40,6 @@ Future<void> notifyUser({
     'fromName': name,
     'text': text,
     'time': FieldValue.serverTimestamp(),
-    'read': false,
     ...extra,
   }));
   _fire(db.collection('users').doc(toUid).set({'unread': FieldValue.increment(1)}, SetOptions(merge: true)));

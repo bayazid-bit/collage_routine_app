@@ -44,11 +44,13 @@ const ICON = {
   downloads: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   shares: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
   data: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+  visitors: '<path d="M2 12s4-8 10-8 10 8 10 8-4 8-10 8-10-8-10-8z"/><circle cx="12" cy="12" r="3"/>',
+  noteviews: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M3 12s3-5 9-5 9 5 9 5-3 5-9 5-9-5-9-5z"/>',
 };
 const ic = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 const PAGES = [
   ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["activity", "Activity"], ["shares", "Shares"], ["map", "Location map"],
-  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["releases", "Releases"], ["chats", "Chat & features"], ["data", "Data editor"],
+  ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["releases", "Releases"], ["chats", "Chat & features"], ["noteviews", "Note views"], ["visitors", "Website visitors"], ["data", "Data editor"],
 ];
 $("#menu").innerHTML = PAGES.map(([k, t]) => `<a href="#/${k}" data-p="${k}">${ic(k)}<span>${t}</span></a>`).join("");
 
@@ -304,13 +306,16 @@ async function opens() {
     const max = list[0]?.n || 1;
     $("#out").innerHTML = `
       <div class="grid4">${stat("Opens in range", rows.length, "max 3000 shown")}${stat("Unique users", list.length, "opened the app")}
-        ${stat("With location", rows.filter((r) => r.lat != null).length, "opens that shared location")}</div>
+        ${stat("With location", rows.filter((r) => r.lat != null).length, "opens that shared location")}
+        ${stat("Passive", rows.filter((r) => r.locSource === "passive").length, "no battery used")}
+        ${stat("Active", rows.filter((r) => r.locSource === "active").length, "app asked once")}
+        ${stat("Stale / none", rows.filter((r) => r.locSource === "stale" || r.locSource === "none").length, "old fix or no fix")}</div>
       <div class="grid2">
         <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Opens per user</h3><table><tbody>
           ${list.map((r) => `<tr data-id="${r.userId}"><td>${who(r)}</td><td style="width:35%"><div class="meter"><i style="width:${(r.n / max) * 100}%"></i></div></td><td><b>${r.n}</b></td></tr>`).join("") || '<tr><td class="muted">No opens in this range.</td></tr>'}
         </tbody></table></div>
         <div class="card tbl-wrap" style="max-height:520px;overflow:auto"><h3 style="padding:8px 10px 0">Open log</h3><table><tbody>
-          ${rows.slice(0, 500).map((r) => `<tr><td>${esc(r.name || r.email || "")}<div class="muted">${fmt(r.time)}</div></td><td>${r.lat != null ? `<a target="_blank" rel="noopener" href="${gmap(r.lat, r.lng)}">map</a>` : ""}</td></tr>`).join("")}
+          ${rows.slice(0, 500).map((r) => `<tr><td>${esc(r.name || r.email || "")}<div class="muted">${fmt(r.time)}</div></td><td>${r.lat != null ? `<a target="_blank" rel="noopener" href="${gmap(r.lat, r.lng)}">map</a>` : ""} ${locBadge(r.locSource)}</td></tr>`).join("")}
         </tbody></table></div>
       </div>`;
   };
@@ -371,12 +376,12 @@ async function mapPage() {
       const s2 = await getDocs(collection(db, "users"));
       pts = s2.docs.map((d) => ({ id: d.id, ...d.data() })).filter((r) => !q || `${r.name} ${r.email}`.toLowerCase().includes(q)).map((r) => ({
         key: r.id, name: r.name || r.email || "User", lat: r.lat, lng: r.lng, color: uidColor(r.id),
-        popup: `<b>${esc(r.name || "")}</b><br>${esc(r.email || "")}<br>${esc(GROUP_EN[r.group] || "Class not chosen")}<br>Last seen: ${esc(fmt(r.lastSeen))}<br>Opens: ${r.openCount || 0}`,
+        popup: `<b>${esc(r.name || "")}</b><br>${esc(r.email || "")}<br>${esc(GROUP_EN[r.group] || "Class not chosen")}<br>Last seen: ${esc(fmt(r.lastSeen))}<br>Opens: ${r.openCount || 0}<br>Location: ${esc(r.locSource || "unknown")}${r.locAccuracy != null ? " &plusmn;" + Math.round(r.locAccuracy) + " m" : ""}`,
       }));
     } else {
       const rows = await loadRange();
       pts = rows.map((r) => ({ key: r.userId, name: r.name || r.email || "User", lat: r.lat, lng: r.lng, color: uidColor(r.userId),
-        popup: `<b>${esc(r.name || r.email || "")}</b><br>${esc(fmt(r.time))}` }));
+        popup: `<b>${esc(r.name || r.email || "")}</b><br>${esc(fmt(r.time))}<br>Location: ${esc(r.locSource || "unknown")}${r.locAccuracy != null ? " &plusmn;" + Math.round(r.locAccuracy) + " m" : ""}` }));
     }
     draw();
   };
@@ -660,18 +665,19 @@ const flatEvents = (docs) => docs.flatMap((d) => (d.events || []).map((e) => ({ 
 const PAL = ["#6366f1", "#f97316", "#10b981", "#ec4899", "#06b6d4", "#eab308", "#8b5cf6", "#ef4444", "#14b8a6", "#64748b", "#84cc16", "#f43f5e"];
 const GROUP_BY_KEY = Object.fromEntries(Object.keys(GROUPS).map((g) => ["grp_" + g.replace(/-/g, "_"), g]));
 
-
-/* ── locSource badge: shows where the location came from ── */
+/* ---------- where a location came from ---------- */
 function locBadge(src) {
   const cfg = {
-    passive:    { label: 'passive',    bg: '#dcfce7', color: '#16a34a', title: 'Android passive provider — zero extra battery, used existing fix from another app' },
-    last_known: { label: 'last known', bg: '#fef9c3', color: '#ca8a04', title: 'Last known position cached by Android — may be slightly stale' },
-    network:    { label: 'network',    bg: '#dbeafe', color: '#2563eb', title: 'Cell-tower + Wi-Fi triangulation — no GPS used' },
-    none:       { label: 'no location',bg: '#f3f4f6', color: '#6b7280', title: 'Location not available or permission denied' },
+    passive: ["#dcfce7", "#15803d", "Android already had this fix (another app made it). No battery used, no waiting."],
+    active: ["#dbeafe", "#1d4ed8", "No fresh fix existed, so the app asked once (low power: cell towers / Wi-Fi, not GPS)."],
+    stale: ["#fef3c7", "#b45309", "Asking failed, so an older saved fix was used. It may be out of date."],
+    none: ["#f3f4f6", "#6b7280", "No location: permission off, location off, or no fix."],
   };
-  const c = cfg[src] || cfg.none;
-  return `<span class="pill" style="background:${c.bg};color:${c.color};cursor:help" title="${c.title}">${c.label}</span>`;
+  const c = cfg[src] || ["#f3f4f6", "#6b7280", "Older record: saved before the source was tracked."];
+  const label = cfg[src] ? src : "unknown";
+  return `<span class="pill" style="background:${c[0]};color:${c[1]};cursor:help" title="${c[2]}">${label}</span>`;
 }
+
 function mkChart(id, type, labels, data, horizontal) {
   const css = getComputedStyle(document.documentElement);
   Chart.defaults.color = css.getPropertyValue("--muted").trim();
@@ -995,139 +1001,173 @@ function editDoc(col, id, obj, done) {
 }
 
 
-/* ============================================================
-   NOTE VIEWS — who opened which note, with thumbnail preview
-   ============================================================ */
-async function noteViews(arg) {
-  const PAGE = 60;
-  const page = parseInt(arg, 10) || 0;
+/* ---------- website visitors (written by the public website) ---------- */
+function uaInfo(ua) {
+  ua = ua || "";
+  const os = /Android/i.test(ua) ? "Android" : /iPhone|iPad|iOS/i.test(ua) ? "iOS" : /Windows/i.test(ua) ? "Windows"
+    : /Mac OS/i.test(ua) ? "macOS" : /Linux/i.test(ua) ? "Linux" : "Other";
+  const br = /Edg\//i.test(ua) ? "Edge" : /OPR\/|Opera/i.test(ua) ? "Opera" : /SamsungBrowser/i.test(ua) ? "Samsung"
+    : /Firefox/i.test(ua) ? "Firefox" : /Chrome/i.test(ua) ? "Chrome" : /Safari/i.test(ua) ? "Safari" : "Other";
+  return { os, br };
+}
+const tally = (arr) => Object.entries(arr.reduce((m, k) => ((m[k] = (m[k] || 0) + 1), m), {})).sort((a, b) => b[1] - a[1]);
 
-  const [totalSnap, listSnap] = await Promise.all([
-    getCountFromServer(collection(db, "note_views")),
-    getDocs(query(collection(db, "note_views"), orderBy("time", "desc"), limit(PAGE + page * PAGE))),
+async function visitors() {
+  const [totalSnap, snap] = await Promise.all([
+    getCountFromServer(collection(db, "website_visits")),
+    getDocs(query(collection(db, "website_visits"), orderBy("time", "desc"), limit(300))),
   ]);
   const total = totalSnap.data().count;
-  const rows = listSnap.docs.slice(page * PAGE).map((d) => ({ id: d.id, ...d.data() }));
+  const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+  const today = rows.filter((r) => (toDate(r.time) || 0) >= startToday).length;
+  const ips = new Set(rows.map((r) => r.ip).filter((x) => x && x !== "unknown"));
+  const mobile = rows.filter((r) => r.device === "mobile").length;
+  const countries = tally(rows.map((r) => r.country || "Unknown")).slice(0, 8);
+  const systems = tally(rows.map((r) => uaInfo(r.userAgent).os));
+  const days = {};
+  for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days[ymd(d)] = 0; }
+  rows.forEach((r) => { const d = toDate(r.time); if (d && days[ymd(d)] !== undefined) days[ymd(d)]++; });
+  const refs = tally(rows.map((r) => { try { return r.referrer && r.referrer !== "direct" ? new URL(r.referrer).hostname : "direct"; } catch { return "direct"; } })).slice(0, 6);
 
-  // Stats
-  const byNote = {}, byUser = {}, bySrc = { passive: 0, last_known: 0, network: 0, none: 0 };
-  listSnap.docs.forEach((d) => {
-    const v = d.data();
-    byNote[v.noteId] = byNote[v.noteId] || { title: v.noteTitle, thumb: v.noteThumb, group: v.noteGroup, type: v.noteType, count: 0 };
-    byNote[v.noteId].count++;
-    byUser[v.userId] = (byUser[v.userId] || { name: v.name || v.email, count: 0 });
-    byUser[v.userId].count++;
-    const s = v.locSource || 'none';
-    bySrc[s] = (bySrc[s] || 0) + 1;
-  });
-  const topNotes = Object.entries(byNote).sort((a, b) => b[1].count - a[1].count).slice(0, 12);
-  const topUsers = Object.entries(byUser).sort((a, b) => b[1].count - a[1].count).slice(0, 10);
+  view.innerHTML = `
+    <div class="grid4">
+      ${stat("Total visits", total, "every session ever recorded")}
+      ${stat("Today", today, "in the latest " + rows.length + " records")}
+      ${stat("Unique IPs", ips.size, "in the latest " + rows.length + " records")}
+      ${stat("On a phone", rows.length ? Math.round((mobile / rows.length) * 100) + "%" : "-", "of the latest records")}
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Visits per day (14 days)</h3><div class="chartbox"><canvas id="v1"></canvas></div></div>
+      <div class="card"><h3>Operating system</h3><div class="chartbox"><canvas id="v2"></canvas></div></div>
+    </div>
+    <div class="grid2" style="margin-top:18px">
+      <div class="card"><h3>Countries</h3><div class="chartbox"><canvas id="v3"></canvas></div></div>
+      <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Where visitors came from</h3><table><tbody>
+        ${refs.map(([k, n]) => `<tr><td>${esc(k)}</td><td style="width:60px"><b>${n}</b></td></tr>`).join("")}
+      </tbody></table></div>
+    </div>
+    <div class="card tbl-wrap" style="margin-top:18px">
+      <div style="display:flex;gap:10px;align-items:center;padding:10px 12px 0;flex-wrap:wrap">
+        <h3 style="flex:1;margin:0">Visitor log (latest ${rows.length})</h3>
+        <button class="ghost" id="vcsv">Export all as CSV</button>
+        <button class="ghost" id="vpurge">Delete old records</button>
+      </div>
+      <div style="overflow:auto;max-height:560px"><table>
+        <thead><tr><th>Time</th><th>IP address</th><th>Place</th><th>Device</th><th>Came from</th><th>Page</th></tr></thead>
+        <tbody>${rows.map((r) => { const u = uaInfo(r.userAgent); return `<tr>
+          <td style="white-space:nowrap">${esc(fmt(r.time))}</td>
+          <td><code>${esc(r.ip || "-")}</code></td>
+          <td>${esc([r.city, r.country].filter(Boolean).join(", ") || "-")}</td>
+          <td title="${esc(r.userAgent || "")}">${esc(u.os)} &middot; ${esc(u.br)}<div class="muted">${esc(r.screen || "")} ${esc(r.language || "")}</div></td>
+          <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.referrer || "")}">${esc(r.referrer || "direct")}</td>
+          <td>${esc(r.page || "/")}</td></tr>`; }).join("") || '<tr><td colspan="6" class="muted">No visits recorded yet. If the website is live and this stays empty, the Firestore rule for website_visits is missing.</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+  mkChart("#v1", "line", Object.keys(days).map((k) => k.slice(5)), Object.values(days));
+  mkChart("#v2", "doughnut", systems.map((x) => x[0]), systems.map((x) => x[1]));
+  mkChart("#v3", "bar", countries.map((x) => x[0]), countries.map((x) => x[1]), true);
+
+  $("#vcsv").onclick = async () => {
+    const all = await getDocs(query(collection(db, "website_visits"), orderBy("time", "desc")));
+    const hdr = ["time", "ip", "country", "city", "device", "referrer", "page", "language", "screen", "userAgent"];
+    const q2 = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+    const csv = [hdr.join(","), ...all.docs.map((d) => { const v = d.data(); return hdr.map((k) => q2(k === "time" ? fmt(v.time) : v[k])).join(","); })].join("\n");
+    const a = document.createElement("a");
+    a.href = "data:text/csv;charset=utf-8," + encodeURIComponent(csv); a.download = "website_visitors.csv"; a.click();
+  };
+  $("#vpurge").onclick = async () => {
+    const n = parseInt(prompt("Delete visitor records older than how many days?", "90"), 10);
+    if (!n || n < 1 || !confirm("Delete all visitor records older than " + n + " days?")) return;
+    const cutoff = Timestamp.fromDate(new Date(Date.now() - n * 864e5));
+    let removed = 0;
+    for (;;) {
+      const s2 = await getDocs(query(collection(db, "website_visits"), where("time", "<", cutoff), limit(400)));
+      if (s2.empty) break;
+      const b = writeBatch(db); s2.docs.forEach((d) => b.delete(d.ref)); await b.commit(); removed += s2.size;
+    }
+    alert("Deleted " + removed + " records."); render(visitors);
+  };
+}
+
+/* ---------- note views: who opened which note (with the picture) ---------- */
+async function noteviews() {
+  const [totalSnap, snap] = await Promise.all([
+    getCountFromServer(collection(db, "note_views")),
+    getDocs(query(collection(db, "note_views"), orderBy("time", "desc"), limit(150))),
+  ]);
+  const total = totalSnap.data().count;
+  const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  // the small picture of each note is read once from the note itself
+  const ids = [...new Set(rows.map((r) => r.noteId))].slice(0, 80);
+  const thumbs = {};
+  await Promise.all(ids.map(async (id) => {
+    try { const s = await getDoc(doc(db, "class_notes", id)); if (s.exists()) thumbs[id] = s.data(); } catch (e) {}
+  }));
+  const bySrc = tally(rows.map((r) => r.locSource || "unknown"));
+  const top = tally(rows.map((r) => r.noteId)).slice(0, 12);
+  const people = tally(rows.map((r) => r.name || r.email || r.userId)).slice(0, 8);
+  const tile = (id, big) => {
+    const n = thumbs[id];
+    const w = big ? 150 : 84, h = big ? 100 : 56;
+    if (n && n.type === "pdf") return `<div style="width:${w}px;height:${h}px;border-radius:8px;background:#fee2e2;display:flex;align-items:center;justify-content:center;font-size:${big ? 34 : 22}px" data-note="${esc(id)}">PDF</div>`;
+    if (n && n.thumb) return `<img src="${esc(n.thumb)}" data-note="${esc(id)}" style="width:${w}px;height:${h}px;object-fit:cover;border-radius:8px;cursor:pointer;display:block" alt="">`;
+    return `<div style="width:${w}px;height:${h}px;border-radius:8px;background:var(--accent-soft)" title="note was deleted"></div>`;
+  };
 
   view.innerHTML = `
     <div class="grid4">
       ${stat("Total note opens", total, "all time")}
-      ${stat("Unique notes", Object.keys(byNote).length, "viewed at least once")}
-      ${stat("Unique viewers", Object.keys(byUser).length, "students")}
-      ${stat("With location", rows.filter(r => r.lat != null).length, "out of latest ${PAGE}")}
+      ${stat("Notes opened", ids.length, "in the latest " + rows.length + " opens")}
+      ${stat("Students", new Set(rows.map((r) => r.userId)).size, "in the latest " + rows.length + " opens")}
+      ${stat("Location source", bySrc.length ? bySrc.map(([k, n]) => k + " " + n).join(" / ") : "-", "passive = no battery used")}
     </div>
-    <div class="grid4" style="margin-bottom:16px">
-      ${stat("Passive fixes", bySrc.passive, "zero-battery")}
-      ${stat("Last-known", bySrc.last_known, "cached")}
-      ${stat("Network fixes", bySrc.network, "cell/Wi-Fi")}
-      ${stat("No location", bySrc.none, "permission off")}
+    <div class="card" style="margin-bottom:18px"><h3>Most opened notes</h3>
+      <div style="display:flex;flex-wrap:wrap;gap:14px;padding:6px 4px">
+        ${top.map(([id, n]) => { const t = thumbs[id] || {}; return `<div style="width:150px">${tile(id, true)}
+          <div style="font-size:12px;font-weight:600;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title || "(no title)")}</div>
+          <div class="muted" style="font-size:11px">${esc(GROUPS[t.group] || t.group || "")} &middot; ${n} opens</div></div>`; }).join("") || '<p class="muted">No note opens recorded yet.</p>'}
+      </div></div>
+    <div class="grid2">
+      <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Students who opened the most</h3><table><tbody>
+        ${people.map(([k, n]) => `<tr><td>${esc(k)}</td><td style="width:60px"><b>${n}</b></td></tr>`).join("")}</tbody></table></div>
+      <div class="card"><h3>Tip</h3><p class="muted">Click any picture to see the full note. Opens by the same student are logged at most once every 30 minutes.</p></div>
     </div>
+    <div class="card tbl-wrap" style="margin-top:18px">
+      <div style="display:flex;gap:10px;align-items:center;padding:10px 12px 0"><h3 style="flex:1;margin:0">Open log (latest ${rows.length} of ${total})</h3><button class="ghost" id="nvcsv">Export all as CSV</button></div>
+      <div style="overflow:auto;max-height:600px"><table>
+        <thead><tr><th>Note</th><th>Title</th><th>Student</th><th>When</th><th>Location</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr>
+          <td>${tile(r.noteId, false)}</td>
+          <td style="max-width:200px">${esc(r.noteTitle || "-")}<div class="muted">${esc(GROUPS[r.noteGroup] || "")}</div></td>
+          <td>${esc(r.name || r.email || r.userId || "-")}</td>
+          <td style="white-space:nowrap">${esc(fmt(r.time))}</td>
+          <td>${locBadge(r.locSource)}${r.lat != null ? ` <a target="_blank" rel="noopener" href="${gmap(r.lat, r.lng)}">map</a>` : ""}
+            <div class="muted" style="font-size:11px">${r.locAccuracy != null ? "&plusmn;" + Math.round(r.locAccuracy) + " m" : ""}${r.locAgeMin ? " &middot; " + r.locAgeMin + " min old" : ""}</div></td></tr>`).join("")
+          || '<tr><td colspan="5" class="muted">Nothing yet. After students update the app and open notes, they appear here. If it stays empty, the Firestore rule for note_views is missing.</td></tr>'}</tbody>
+      </table></div></div>`;
 
-    <!-- Most viewed notes with thumbnails -->
-    <div class="card" style="margin-bottom:16px">
-      <h3 style="padding:10px 12px 6px">Most viewed notes</h3>
-      <div style="display:flex;flex-wrap:wrap;gap:12px;padding:0 12px 14px">
-        ${topNotes.map(([noteId, n]) => `
-          <div style="width:140px;cursor:pointer" data-noteid="${esc(noteId)}">
-            ${n.thumb
-              ? `<img src="${esc(n.thumb)}" alt="" style="width:140px;height:90px;object-fit:cover;border-radius:10px;display:block">`
-              : `<div style="width:140px;height:90px;border-radius:10px;background:#fee2e2;display:flex;align-items:center;justify-content:center;font-size:36px">📄</div>`
-            }
-            <div style="font-size:12px;margin-top:4px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(n.title || '')}">${esc(n.title || '(no title)')}</div>
-            <div style="font-size:11px;color:var(--muted)">${esc(GROUPS[n.group] || n.group || '')} &middot; ${n.count} opens</div>
-          </div>`).join("") || '<p class="muted">No views recorded yet.</p>'}
-      </div>
-    </div>
-
-    <!-- Top viewers -->
-    <div class="card tbl-wrap" style="margin-bottom:16px">
-      <h3 style="padding:10px 12px 4px">Top viewers</h3>
-      <table><thead><tr><th>Student</th><th>Notes opened</th></tr></thead><tbody>
-        ${topUsers.map(([uid, u]) => `<tr><td>${esc(u.name)}</td><td><b>${u.count}</b></td></tr>`).join("")}
-      </tbody></table>
-    </div>
-
-    <!-- Full log -->
-    <div class="card tbl-wrap">
-      <div class="bar" style="padding:10px 10px 0;display:flex;align-items:center;gap:12px">
-        <h3 style="flex:1">View log (latest ${rows.length} of ${total})</h3>
-        <button class="ghost" id="exportNV">Export CSV</button>
-      </div>
-      <table>
-        <thead><tr><th>Time</th><th style="width:100px">Note</th><th>Title</th><th>Viewer</th><th>Location source</th><th>Accuracy</th></tr></thead>
-        <tbody>
-          ${rows.map((v) => `<tr>
-            <td style="white-space:nowrap;font-size:12px">${fmt(v.time)}</td>
-            <td>
-              ${v.noteThumb
-                ? `<img src="${esc(v.noteThumb)}" alt="" style="width:80px;height:50px;object-fit:cover;border-radius:6px;display:block;cursor:pointer" data-openthumb="${esc(v.noteThumb)}" data-notetitle="${esc(v.noteTitle || '')}">` 
-                : (v.noteType === 'pdf'
-                  ? `<div style="width:80px;height:50px;border-radius:6px;background:#fee2e2;display:flex;align-items:center;justify-content:center;font-size:22px">📄</div>`
-                  : `<div style="width:80px;height:50px;border-radius:6px;background:var(--surface2)"></div>`)
-              }
-            </td>
-            <td style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v.noteTitle || '')}">${esc(v.noteTitle || '—')}</td>
-            <td>${esc(v.name || v.email || v.userId || '—')}</td>
-            <td>${locBadge(v.locSource)}${v.lat != null ? ` <a target="_blank" rel="noopener" href="${gmap(v.lat, v.lng)}" style="font-size:11px">map</a>` : ''}</td>
-            <td style="font-size:11px;color:var(--muted)">${v.locAccuracy != null ? Math.round(v.locAccuracy) + ' m' : '—'}</td>
-          </tr>`).join("") || '<tr><td colspan="6" class="muted">No note views recorded yet. Add recordNoteView() calls in notes_page.dart.</td></tr>'}
-        </tbody>
-      </table>
-      ${total > PAGE ? `<div style="padding:12px;text-align:center"><a class="pill" href="#/noteViews/${page+1}">Load more →</a></div>` : ""}
-    </div>`;
-
-  // Click thumbnail → full image dialog
-  view.onclick = (e) => {
-    const thumb = e.target.dataset.openthumb;
-    const noteTitle = e.target.dataset.notetitle;
-    if (thumb) {
-      openDlg(`<div style="font-weight:600;margin-bottom:8px">${esc(noteTitle || 'Note')}</div>
-        <img src="${esc(thumb)}" style="max-width:100%;border-radius:10px">
-        <div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="note-thumb.jpg" href="${esc(thumb)}">Download</a>
-        <button class="ghost" id="cancel">Close</button></div>`);
-      $("#cancel").onclick = () => dlg.close();
+  view.onclick = async (e) => {
+    const id = e.target.dataset && e.target.dataset.note;
+    if (!id) return;
+    const s = await getDoc(doc(db, "class_note_images", id));
+    const src = s.exists() ? s.data().data : "";
+    if (!src) return;
+    if (src.startsWith("data:application/pdf")) {
+      openDlg(`<p>This is a PDF note.</p><div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="note.pdf" href="${esc(src)}">Download PDF</a><button class="ghost" id="cancel">Close</button></div>`);
+    } else {
+      openDlg(`<img src="${esc(src)}" style="max-width:100%;border-radius:10px"><div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="note.jpg" href="${esc(src)}">Download</a><button class="ghost" id="cancel">Close</button></div>`);
     }
-    // Click top-note card → open full note image
-    const noteId = e.target.closest('[data-noteid]')?.dataset.noteid;
-    if (noteId) {
-      getDoc(doc(db, "class_note_images", noteId)).then((s) => {
-        const src = s.exists() ? s.data().data : "";
-        if (!src) return;
-        openDlg(`<img src="${esc(src)}" style="max-width:100%;border-radius:10px">
-          <div class="row"><a class="ghost" style="padding:8px 14px;border:1px solid var(--line);border-radius:9px" download="note.jpg" href="${esc(src)}">Download</a>
-          <button class="ghost" id="cancel">Close</button></div>`);
-        $("#cancel").onclick = () => dlg.close();
-      });
-    }
+    $("#cancel").onclick = () => dlg.close();
   };
-
-  // Export CSV
-  $("#exportNV").onclick = async () => {
+  $("#nvcsv").onclick = async () => {
     const all = await getDocs(query(collection(db, "note_views"), orderBy("time", "desc")));
-    const hdr = ["time", "noteTitle", "noteType", "noteGroup", "userId", "name", "email", "locSource", "locAccuracy", "lat", "lng"];
-    const esc2 = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-    const csv = [hdr.join(","), ...all.docs.map((d) => {
-      const v = d.data();
-      return hdr.map((k) => esc2(k === "time" ? fmt(v.time) : v[k])).join(",");
-    })].join("\n");
+    const hdr = ["time", "noteTitle", "noteType", "noteGroup", "name", "email", "locSource", "locAccuracy", "locAgeMin", "lat", "lng"];
+    const q2 = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+    const csv = [hdr.join(","), ...all.docs.map((d) => { const v = d.data(); return hdr.map((k) => q2(k === "time" ? fmt(v.time) : v[k])).join(","); })].join("\n");
     const a = document.createElement("a");
-    a.href = "data:text/csv;charset=utf-8," + encodeURIComponent(csv);
-    a.download = "note_views.csv"; a.click();
+    a.href = "data:text/csv;charset=utf-8," + encodeURIComponent(csv); a.download = "note_views.csv"; a.click();
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats, visitors, noteViews };
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats, visitors, noteviews };
