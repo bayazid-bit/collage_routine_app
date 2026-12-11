@@ -14,7 +14,7 @@ import 'links.dart';
 /// false = only asked when an update is installed.
 /// NOTE: Google Play does not allow apps that install other APKs. Set this to false and remove
 /// the updater before ever publishing to the Play Store.
-const kRequireInstallPermission = true;
+const kRequireInstallPermission = false; // asked only when the user taps Update
 
 // Talks to MainActivity.kt (see apply_installer_channel.sh) to ask Android whether this app
 // may install other apps ("Install unknown apps"), and to open that settings page.

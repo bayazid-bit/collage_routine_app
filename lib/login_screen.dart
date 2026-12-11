@@ -158,6 +158,12 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       textAlign: TextAlign.center,
                     ),
+                    const SizedBox(height: 10),
+                    Text(
+                        'এটি শিক্ষার্থীদের তৈরি একটি অনানুষ্ঠানিক (unofficial) অ্যাপ। রামগঞ্জ সরকারি কলেজ কর্তৃপক্ষের সাথে এর কোনো সম্পর্ক বা অনুমোদন নেই।',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                    const SizedBox(height: 10),
                     const Text(
                         "when the whole space is dark why the stars alone spark",
                         style: TextStyle(fontStyle: FontStyle.italic)),

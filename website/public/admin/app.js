@@ -44,12 +44,13 @@ const ICON = {
   downloads: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   shares: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
   data: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>',
+  insights: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
   visitors: '<path d="M2 12s4-8 10-8 10 8 10 8-4 8-10 8-10-8-10-8z"/><circle cx="12" cy="12" r="3"/>',
   noteviews: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M3 12s3-5 9-5 9 5 9 5-3 5-9 5-9-5-9-5z"/>',
 };
 const ic = (k) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>`;
 const PAGES = [
-  ["dashboard", "Dashboard"], ["users", "Users"], ["opens", "App opens"], ["activity", "Activity"], ["shares", "Shares"], ["map", "Location map"],
+  ["dashboard", "Dashboard"], ["insights", "Insights"], ["users", "Users"], ["opens", "App opens"], ["activity", "Activity"], ["shares", "Shares"], ["map", "Location map"],
   ["routine", "Routine"], ["exams", "Exam routine"], ["notes", "Class notes"], ["notices", "Notices"], ["downloads", "App download"], ["releases", "Releases"], ["chats", "Chat & features"], ["noteviews", "Note views"], ["visitors", "Website visitors"], ["data", "Data editor"],
 ];
 $("#menu").innerHTML = PAGES.map(([k, t]) => `<a href="#/${k}" data-p="${k}">${ic(k)}<span>${t}</span></a>`).join("");
@@ -307,8 +308,8 @@ async function opens() {
     $("#out").innerHTML = `
       <div class="grid4">${stat("Opens in range", rows.length, "max 3000 shown")}${stat("Unique users", list.length, "opened the app")}
         ${stat("With location", rows.filter((r) => r.lat != null).length, "opens that shared location")}
-        ${stat("Passive", rows.filter((r) => r.locSource === "passive").length, "no battery used")}
-        ${stat("Active", rows.filter((r) => r.locSource === "active").length, "app asked once")}
+        ${stat("Passive", rows.filter((r) => r.locSource === "passive").length, "saved fix, 2 hours or newer")}
+        ${stat("Active (old app)", rows.filter((r) => r.locSource === "active").length, "older versions asked the phone")}
         ${stat("Stale / none", rows.filter((r) => r.locSource === "stale" || r.locSource === "none").length, "old fix or no fix")}</div>
       <div class="grid2">
         <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Opens per user</h3><table><tbody>
@@ -668,9 +669,9 @@ const GROUP_BY_KEY = Object.fromEntries(Object.keys(GROUPS).map((g) => ["grp_" +
 /* ---------- where a location came from ---------- */
 function locBadge(src) {
   const cfg = {
-    passive: ["#dcfce7", "#15803d", "Android already had this fix (another app made it). No battery used, no waiting."],
-    active: ["#dbeafe", "#1d4ed8", "No fresh fix existed, so the app asked once (low power: cell towers / Wi-Fi, not GPS)."],
-    stale: ["#fef3c7", "#b45309", "Asking failed, so an older saved fix was used. It may be out of date."],
+    passive: ["#dcfce7", "#15803d", "A location the phone had already saved (made by another app), at most 2 hours old. The app asked for nothing."],
+    active: ["#dbeafe", "#1d4ed8", "Older app versions asked the phone for a fresh low-power fix. The newest version never does."],
+    stale: ["#fef3c7", "#b45309", "A saved location older than 2 hours (up to 3 days). The age is shown in the Note views log."],
     none: ["#f3f4f6", "#6b7280", "No location: permission off, location off, or no fix."],
   };
   const c = cfg[src] || ["#f3f4f6", "#6b7280", "Older record: saved before the source was tracked."];
@@ -1028,6 +1029,22 @@ async function visitors() {
   const days = {};
   for (let i = 13; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); days[ymd(d)] = 0; }
   rows.forEach((r) => { const d = toDate(r.time); if (d && days[ymd(d)] !== undefined) days[ymd(d)]++; });
+  const codes = [...new Set(rows.map((r) => r.ref).filter(Boolean))].slice(0, 30);
+  const names = {};
+  await Promise.all(codes.map(async (c) => {
+    try {
+      const s2 = await getDocs(query(collection(db, "users"), where(documentId(), ">=", c), where(documentId(), "<", c + "\uf8ff"), limit(1)));
+      if (!s2.empty) { const u = s2.docs[0].data(); names[c] = u.name || u.email || c; }
+    } catch (e) {}
+  }));
+  const refStats = {};
+  rows.forEach((r) => {
+    if (!r.ref) return;
+    const o = (refStats[r.ref] = refStats[r.ref] || { visits: 0, ips: new Set() });
+    o.visits++; if (r.ip) o.ips.add(r.ip);
+  });
+  const refRows = Object.entries(refStats).sort((a, b) => b[1].visits - a[1].visits).slice(0, 12);
+  const refName = (c) => (c ? esc(names[c] || "unknown user") + ' <span class="muted">(' + esc(c) + ")</span>" : "");
   const refs = tally(rows.map((r) => { try { return r.referrer && r.referrer !== "direct" ? new URL(r.referrer).hostname : "direct"; } catch { return "direct"; } })).slice(0, 6);
 
   view.innerHTML = `
@@ -1047,6 +1064,10 @@ async function visitors() {
         ${refs.map(([k, n]) => `<tr><td>${esc(k)}</td><td style="width:60px"><b>${n}</b></td></tr>`).join("")}
       </tbody></table></div>
     </div>
+    <div class="card tbl-wrap" style="margin-top:18px"><h3 style="padding:8px 10px 0">Referral links: who is bringing visitors</h3>
+      <table><thead><tr><th>Shared by</th><th>Visits</th><th>Different devices</th></tr></thead><tbody>
+      ${refRows.map(([c, o]) => `<tr><td>${refName(c)}</td><td><b>${o.visits}</b></td><td>${o.ips.size}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">No visit with a ?ref= code yet. Codes come from the share button inside the app.</td></tr>'}
+      </tbody></table></div>
     <div class="card tbl-wrap" style="margin-top:18px">
       <div style="display:flex;gap:10px;align-items:center;padding:10px 12px 0;flex-wrap:wrap">
         <h3 style="flex:1;margin:0">Visitor log (latest ${rows.length})</h3>
@@ -1054,14 +1075,14 @@ async function visitors() {
         <button class="ghost" id="vpurge">Delete old records</button>
       </div>
       <div style="overflow:auto;max-height:560px"><table>
-        <thead><tr><th>Time</th><th>IP address</th><th>Place</th><th>Device</th><th>Came from</th><th>Page</th></tr></thead>
+        <thead><tr><th>Time</th><th>IP address</th><th>Place</th><th>Device</th><th>Came from</th><th>Page</th><th>Referred by</th></tr></thead>
         <tbody>${rows.map((r) => { const u = uaInfo(r.userAgent); return `<tr>
           <td style="white-space:nowrap">${esc(fmt(r.time))}</td>
           <td><code>${esc(r.ip || "-")}</code></td>
           <td>${esc([r.city, r.country].filter(Boolean).join(", ") || "-")}</td>
           <td title="${esc(r.userAgent || "")}">${esc(u.os)} &middot; ${esc(u.br)}<div class="muted">${esc(r.screen || "")} ${esc(r.language || "")}</div></td>
           <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.referrer || "")}">${esc(r.referrer || "direct")}</td>
-          <td>${esc(r.page || "/")}</td></tr>`; }).join("") || '<tr><td colspan="6" class="muted">No visits recorded yet. If the website is live and this stays empty, the Firestore rule for website_visits is missing.</td></tr>'}</tbody>
+          <td>${r.ref ? refName(r.ref) : ""}</td></tr>`; }).join("") || '<tr><td colspan="7" class="muted">No visits recorded yet. If the website is live and this stays empty, the Firestore rule for website_visits is missing.</td></tr>'}</tbody>
       </table></div>
     </div>`;
   mkChart("#v1", "line", Object.keys(days).map((k) => k.slice(5)), Object.values(days));
@@ -1070,7 +1091,7 @@ async function visitors() {
 
   $("#vcsv").onclick = async () => {
     const all = await getDocs(query(collection(db, "website_visits"), orderBy("time", "desc")));
-    const hdr = ["time", "ip", "country", "city", "device", "referrer", "page", "language", "screen", "userAgent"];
+    const hdr = ["time", "ip", "country", "city", "device", "referrer", "ref", "page", "language", "screen", "userAgent"];
     const q2 = (v) => '"' + String(v ?? "").replace(/"/g, '""') + '"';
     const csv = [hdr.join(","), ...all.docs.map((d) => { const v = d.data(); return hdr.map((k) => q2(k === "time" ? fmt(v.time) : v[k])).join(","); })].join("\n");
     const a = document.createElement("a");
@@ -1170,4 +1191,93 @@ async function noteviews() {
   };
 }
 
-const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats, visitors, noteviews };
+/* ---------- Insights: who uses the app, how often, and what they use ---------- */
+async function insights() {
+  const [uSnap, dSnap, oSnap] = await Promise.all([
+    getDocs(collection(db, "users")),
+    getDocs(query(collection(db, "analytics_daily"), orderBy(documentId(), "desc"), limit(30))),
+    getDocs(query(collection(db, "app_opens"), orderBy("time", "desc"), limit(800))),
+  ]);
+  const users = uSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const days = dSnap.docs.map((d) => ({ day: d.id, ...(d.data().counts || {}) })).reverse();
+  const now = Date.now(), DAY = 864e5;
+  const seenAgo = (u) => { const t = toDate(u.lastSeen); return t ? (now - t.getTime()) / DAY : 9999; };
+  const act = (n) => users.filter((u) => seenAgo(u) <= n).length;
+  const dau = act(1), wau = act(7), mau = act(30);
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) + "%" : "-");
+  const known = (k) => users.filter((u) => u[k] !== undefined);
+  const notifKnown = known("notifOn").length, locKnown = known("locPerm").length;
+  const notifOn = users.filter((u) => u.notifOn === true).length;
+  const locOn = users.filter((u) => u.locPerm === "granted").length;
+  const withToken = users.filter((u) => u.fcmToken).length;
+  const shared = users.filter((u) => (u.shareCount || 0) > 0).length;
+  const latest = Math.max(0, ...users.map((u) => u.appBuild || 0));
+  const onLatest = latest ? users.filter((u) => (u.appBuild || 0) === latest).length : 0;
+  const returning = users.filter((u) => (u.openCount || 0) >= 3);
+  const returningActive = returning.filter((u) => seenAgo(u) <= 7).length;
+  const buckets = [["1 open", 1, 1], ["2-4", 2, 4], ["5-9", 5, 9], ["10-24", 10, 24], ["25+", 25, 1e9]]
+    .map(([l, a, b]) => [l, users.filter((u) => (u.openCount || 0) >= a && (u.openCount || 0) <= b).length]);
+  const byGroup = tally(users.map((u) => GROUPS[u.group] || "Class not chosen")).slice(0, 10);
+  const byVer = tally(users.map((u) => (u.appVersion ? u.appVersion + (u.appBuild ? "+" + u.appBuild : "") : "unknown")));
+  const hours = Array(24).fill(0);
+  oSnap.docs.forEach((d) => { const t = toDate(d.data().time); if (t) hours[t.getHours()]++; });
+  const evTotals = {};
+  days.slice(-14).forEach((d) => Object.entries(d).forEach(([k, v]) => {
+    if (k !== "day" && k !== "dau" && k !== "new_installs" && typeof v === "number") evTotals[k] = (evTotals[k] || 0) + v;
+  }));
+  const topEv = Object.entries(evTotals).sort((a, b) => b[1] - a[1]).slice(0, 14);
+  const sleeping = users.filter((u) => (u.openCount || 0) >= 5 && seenAgo(u) > 14)
+    .sort((a, b) => (b.openCount || 0) - (a.openCount || 0)).slice(0, 10);
+  const newWeek = days.slice(-7).reduce((a, d) => a + (d.new_installs || 0), 0);
+
+  view.innerHTML = `
+    <div class="grid4">
+      ${stat("Total users", users.length, "signed in at least once")}
+      ${stat("Active today", dau, "seen in the last 24 hours")}
+      ${stat("Active this week", wau, pct(wau, users.length) + " of all users")}
+      ${stat("Active this month", mau, "stickiness (today / month): " + pct(dau, mau))}
+    </div>
+    <div class="grid4" style="margin-top:14px">
+      ${stat("New installs (7 days)", newWeek, "counted since the update with Insights")}
+      ${stat("Come back", pct(returningActive, returning.length), "of users with 3+ opens were seen this week")}
+      ${stat("Notifications ON", pct(notifOn, notifKnown), notifKnown + " users reported; " + pct(withToken, users.length) + " have a push token")}
+      ${stat("Location allowed", pct(locOn, locKnown), "passive, approximate only")}
+    </div>
+    <div class="grid4" style="margin-top:14px">
+      ${stat("Shared the app", shared, pct(shared, users.length) + " of users")}
+      ${stat("On the newest build", pct(onLatest, users.length), "build " + (latest || "-"))}
+      ${stat("Avg opens per user", users.length ? (users.reduce((a, u) => a + (u.openCount || 0), 0) / users.length).toFixed(1) : "-", "all time")}
+      ${stat("Busiest hour", hours.indexOf(Math.max(...hours)) + ":00", "from the latest " + oSnap.size + " opens")}
+    </div>
+    <div class="grid2" style="margin-top:18px">
+      <div class="card"><h3>Active users per day (30 days)</h3><div class="chartbox"><canvas id="n1"></canvas></div></div>
+      <div class="card"><h3>New installs per day</h3><div class="chartbox"><canvas id="n2"></canvas></div></div>
+    </div>
+    <div class="grid2" style="margin-top:18px">
+      <div class="card"><h3>When people open the app (hour of day)</h3><div class="chartbox"><canvas id="n3"></canvas></div></div>
+      <div class="card"><h3>How often people come back (opens per user)</h3><div class="chartbox"><canvas id="n4"></canvas></div></div>
+    </div>
+    <div class="grid2" style="margin-top:18px">
+      <div class="card"><h3>What people use (last 14 days)</h3><div class="chartbox"><canvas id="n5"></canvas></div></div>
+      <div class="card"><h3>Users per class</h3><div class="chartbox"><canvas id="n6"></canvas></div></div>
+    </div>
+    <div class="grid2" style="margin-top:18px">
+      <div class="card"><h3>App versions in use</h3><div class="chartbox"><canvas id="n7"></canvas></div></div>
+      <div class="card tbl-wrap"><h3 style="padding:8px 10px 0">Win back: used the app 5+ times, gone for 14+ days</h3>
+        <table><thead><tr><th>Student</th><th>Opens</th><th>Last seen</th></tr></thead><tbody>
+        ${sleeping.map((u) => `<tr><td>${esc(u.name || u.email || u.id)}</td><td>${u.openCount || 0}</td><td>${esc(fmt(u.lastSeen))}</td></tr>`).join("") || '<tr><td colspan="3" class="muted">Nobody yet.</td></tr>'}
+        </tbody></table></div>
+    </div>
+    <p class="muted" style="margin-top:14px">Charts fill from the day students install the newest version. Event counts come from the Activity data; active-user counts use each person's last-seen time.</p>`;
+
+  mkChart("#n1", "line", days.map((d) => d.day.slice(5)), days.map((d) => d.dau || 0));
+  mkChart("#n2", "bar", days.map((d) => d.day.slice(5)), days.map((d) => d.new_installs || 0));
+  mkChart("#n3", "bar", hours.map((_, h) => String(h).padStart(2, "0")), hours);
+  mkChart("#n4", "bar", buckets.map((b) => b[0]), buckets.map((b) => b[1]));
+  mkChart("#n5", "bar", topEv.map((e) => e[0]), topEv.map((e) => e[1]), true);
+  mkChart("#n6", "bar", byGroup.map((e) => e[0]), byGroup.map((e) => e[1]), true);
+  mkChart("#n7", "doughnut", byVer.map((e) => e[0]), byVer.map((e) => e[1]));
+}
+
+
+const routes = { dashboard, users, user, opens, shares, map: mapPage, routine, exams, notes, notices, downloads, data, activity, releases, chats, visitors, noteviews, insights };

@@ -1,42 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
 import 'analytics.dart';
+import 'music.dart';
 import 'profiles.dart';
+import 'story_editor.dart';
+import 'story_kit.dart';
 
-/// Stories (like Facebook / Messenger): a picture that disappears after 24 hours.
-/// Cheap by design: the bar reads at most 40 small thumbnails (cached for 3 minutes);
-/// the full picture is read only when someone opens that story.
-
-img.Image _fitSide(img.Image s, int side) {
-  if (s.width <= side && s.height <= side) return s;
-  return s.width >= s.height ? img.copyResize(s, width: side) : img.copyResize(s, height: side);
-}
-
-/// Runs in a background isolate. Returns a compressed full picture (fits a Firestore document) and a tiny thumbnail.
-Map<String, Uint8List> _prepStory(Uint8List bytes) {
-  final decoded = img.decodeImage(bytes);
-  if (decoded == null) throw const FormatException('bad image');
-  final src = img.bakeOrientation(decoded);
-  var side = 1080, q = 72;
-  var full = Uint8List(0);
-  for (var i = 0; i < 8; i++) {
-    full = Uint8List.fromList(img.encodeJpg(_fitSide(src, side), quality: q));
-    if ((full.length * 4 / 3).ceil() <= 880000) break;
-    q = math.max(40, q - 8);
-    side = (side * .85).round();
-  }
-  final thumb = Uint8List.fromList(img.encodeJpg(_fitSide(src, 200), quality: 60));
-  return {'full': full, 'thumb': thumb};
-}
+/// Stories (like Facebook / Instagram): picture, video (up to 8 s) or text, with fonts, colours, emoji,
+/// filters and a song. Cheap by design: the bar reads at most 40 small thumbnails (cached for 3 minutes);
+/// the full picture or video is read only when someone opens that story.
 
 Uint8List? _bytesOf(dynamic v) {
   try {
@@ -46,6 +26,14 @@ Uint8List? _bytesOf(dynamic v) {
   } catch (_) {
     return null;
   }
+}
+
+String _ago(dynamic t) {
+  if (t is! Timestamp) return 'এইমাত্র';
+  final d = DateTime.now().difference(t.toDate());
+  if (d.inMinutes < 1) return 'এইমাত্র';
+  if (d.inMinutes < 60) return '${d.inMinutes} মিনিট আগে';
+  return '${d.inHours} ঘণ্টা আগে';
 }
 
 class StoriesBar extends StatefulWidget {
@@ -96,88 +84,75 @@ class _StoriesBarState extends State<StoriesBar> {
     if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
   }
 
-  Future<String?> _askCaption() {
-    final c = TextEditingController();
-    return showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('ক্যাপশন (ঐচ্ছিক)'),
-        content: TextField(controller: c, maxLength: 100, decoration: const InputDecoration(border: OutlineInputBorder())),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('বাতিল')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('পোস্ট করুন')),
-        ],
-      ),
-    );
-  }
-
   Future<void> _add() async {
     if (_busy) return;
-    final src = await showModalBottomSheet<ImageSource>(
+    final c = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('গ্যালারি'),
-              onTap: () => Navigator.pop(ctx, ImageSource.gallery)),
-          ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('ক্যামেরা'),
-              onTap: () => Navigator.pop(ctx, ImageSource.camera)),
+          ListTile(leading: const Icon(Icons.photo_camera_outlined), title: const Text('ছবি তুলুন'), onTap: () => Navigator.pop(ctx, 'cam')),
+          ListTile(leading: const Icon(Icons.photo_library_outlined), title: const Text('গ্যালারি থেকে ছবি'), onTap: () => Navigator.pop(ctx, 'gal')),
+          ListTile(leading: const Icon(Icons.videocam_outlined), title: const Text('ভিডিও রেকর্ড করুন'), onTap: () => Navigator.pop(ctx, 'vcam')),
+          ListTile(leading: const Icon(Icons.video_library_outlined), title: const Text('গ্যালারি থেকে ভিডিও'), onTap: () => Navigator.pop(ctx, 'vgal')),
+          ListTile(leading: const Icon(Icons.text_fields_rounded), title: const Text('শুধু লেখা (রঙিন ব্যাকগ্রাউন্ড)'), onTap: () => Navigator.pop(ctx, 'text')),
         ]),
       ),
     );
-    if (src == null) return;
+    if (c == null || !mounted) return;
+    Widget? page;
     try {
-      final f = await ImagePicker().pickImage(source: src, maxWidth: 1600, maxHeight: 1600, imageQuality: 85);
-      if (f == null || !mounted) return;
-      final caption = await _askCaption();
-      if (caption == null) return;
-      setState(() => _busy = true);
-      final bytes = await f.readAsBytes();
-      final p = await compute(_prepStory, bytes);
-      final u = FirebaseAuth.instance.currentUser;
-      if (u == null) return;
-      final name = (await ProfileService.mine()).name;
-      final db = FirebaseFirestore.instance;
-      final ref = db.collection('stories').doc();
-      final exp = Timestamp.fromDate(DateTime.now().add(const Duration(hours: 24)));
-      final b = db.batch();
-      b.set(ref, {
-        'uid': u.uid,
-        'name': name,
-        'thumb': 'data:image/jpeg;base64,${base64Encode(p['thumb']!)}',
-        'caption': caption,
-        'createdAt': FieldValue.serverTimestamp(),
-        'expiresAt': exp,
-      });
-      b.set(db.collection('story_images').doc(ref.id), {
-        'data': 'data:image/jpeg;base64,${base64Encode(p['full']!)}',
-        'uid': u.uid,
-        'expiresAt': exp,
-      });
-      await b.commit().timeout(const Duration(seconds: 30));
-      Analytics.track('post_story');
+      final picker = ImagePicker();
+      if (c == 'text') {
+        page = const StoryEditorPage(textOnly: true);
+      } else if (c == 'cam' || c == 'gal') {
+        final f = await picker.pickImage(
+            source: c == 'cam' ? ImageSource.camera : ImageSource.gallery, maxWidth: 1600, maxHeight: 1600, imageQuality: 88);
+        if (f == null) return;
+        page = StoryEditorPage(imageBytes: await f.readAsBytes());
+      } else {
+        final f = await picker.pickVideo(
+            source: c == 'vcam' ? ImageSource.camera : ImageSource.gallery, maxDuration: const Duration(seconds: 30));
+        if (f == null) return;
+        page = StoryEditorPage(videoFile: File(f.path));
+      }
+    } catch (_) {
+      _say('খোলা যায়নি। অনুমতি বা ফাইল দেখুন।');
+      return;
+    }
+    final w = page;
+    if (w == null || !mounted) return;
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(fullscreenDialog: true, builder: (_) => w));
+    if (ok == true) {
       _say('স্টোরি পোস্ট হয়েছে। ২৪ ঘণ্টা থাকবে।');
       await _load(force: true);
-    } catch (_) {
-      _say('স্টোরি পোস্ট করা যায়নি। ইন্টারনেট দেখুন।');
     }
-    if (mounted) setState(() => _busy = false);
   }
 
   Future<void> _open(List<Map<String, dynamic>> stories) async {
-    await Navigator.of(context).push(MaterialPageRoute(
-        fullscreenDialog: true, builder: (_) => _StoryViewer(stories: stories, me: _me)));
+    await Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => _StoryViewer(stories: stories, me: _me)));
     await _load(force: true);
+  }
+
+  Widget _thumb(Map<String, dynamic> s, ColorScheme cs) {
+    final bytes = _bytesOf(s['thumb']);
+    if (bytes != null && bytes.isNotEmpty) {
+      return Stack(fit: StackFit.expand, children: [
+        Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
+        if ('${s['kind']}' == 'video')
+          const Align(alignment: Alignment.bottomRight, child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.play_circle_fill, size: 16, color: Colors.white))),
+      ]);
+    }
+    final g = (s['bg'] as List?)?.map((e) => (e as num).toInt()).toList() ?? kStoryGradients[0];
+    return Container(
+      decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(g[0]), Color(g.length > 1 ? g[1] : g[0])])),
+      child: const Icon(Icons.text_fields_rounded, color: Colors.white, size: 22),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    // one circle per person, newest story first
     final byUser = <String, List<Map<String, dynamic>>>{};
     for (final s in _items) {
       byUser.putIfAbsent('${s['uid']}', () => []).add(s);
@@ -203,17 +178,15 @@ class _StoriesBarState extends State<StoriesBar> {
                       : Icon(Icons.add, color: cs.primary, size: 28),
                 ),
                 const SizedBox(height: 4),
-                Text('স্টোরি দিন', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                const Text('স্টোরি দিন', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11)),
               ]),
             ),
           ),
           for (final uid in users)
             Builder(builder: (_) {
-              // oldest first inside one person's stories, so they play in order
-              final list = byUser[uid]!.reversed.toList();
+              final list = byUser[uid]!.reversed.toList(); // oldest first, so they play in order
               final latest = byUser[uid]!.first;
               final allSeen = list.every((s) => _seen.contains(s['_id']));
-              final bytes = _bytesOf(latest['thumb']);
               return GestureDetector(
                 onTap: () => _open(list),
                 child: SizedBox(
@@ -227,11 +200,7 @@ class _StoriesBarState extends State<StoriesBar> {
                         shape: BoxShape.circle,
                         border: Border.all(color: allSeen ? cs.outlineVariant : cs.primary, width: 2.5),
                       ),
-                      child: ClipOval(
-                        child: bytes == null
-                            ? Container(color: cs.surfaceContainerHigh)
-                            : Image.memory(bytes, fit: BoxFit.cover, width: 53, height: 53, gaplessPlayback: true),
-                      ),
+                      child: ClipOval(child: SizedBox(width: 53, height: 53, child: _thumb(latest, cs))),
                     ),
                     const SizedBox(height: 4),
                     Text(uid == _me ? 'আপনার স্টোরি' : '${latest['name'] ?? ''}',
@@ -254,10 +223,15 @@ class _StoryViewer extends StatefulWidget {
   State<_StoryViewer> createState() => _StoryViewerState();
 }
 
-class _StoryViewerState extends State<_StoryViewer> {
+class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderStateMixin {
+  static final Map<String, Uint8List> _imgCache = {};
+
+  late final AnimationController _pc = AnimationController(vsync: this);
   int _i = 0;
-  Timer? _timer;
-  Future<Uint8List?>? _img;
+  int _gen = 0;
+  Uint8List? _img;
+  VideoPlayerController? _vc;
+  bool _loading = true, _failed = false;
 
   Map<String, dynamic> get _s => widget.stories[_i];
   bool get _mine => '${_s['uid']}' == widget.me;
@@ -265,46 +239,130 @@ class _StoryViewerState extends State<_StoryViewer> {
   @override
   void initState() {
     super.initState();
+    _pc.addStatusListener((st) {
+      if (st == AnimationStatus.completed) _next();
+    });
     _show();
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    _pc.dispose();
+    _vc?.dispose();
+    StoryAudio.stop();
     super.dispose();
   }
 
-  void _show() {
-    _timer?.cancel();
-    final id = '${_s['_id']}';
-    _img = FirebaseFirestore.instance
-        .collection('story_images')
-        .doc(id)
-        .get()
-        .timeout(const Duration(seconds: 15))
-        .then((d) => _bytesOf(d.data()?['data']))
-        .catchError((_) => null);
-    _markSeen(id);
-    _timer = Timer(const Duration(seconds: 7), _next);
-    if (mounted) setState(() {});
+  Future<Uint8List?> _fetchImage(String id) async {
+    final hit = _imgCache[id];
+    if (hit != null) return hit;
+    final d = await FirebaseFirestore.instance.collection('story_images').doc(id).get().timeout(const Duration(seconds: 15));
+    final b = _bytesOf(d.data()?['data']);
+    if (b != null) {
+      if (_imgCache.length > 12) _imgCache.remove(_imgCache.keys.first);
+      _imgCache[id] = b;
+    }
+    return b;
+  }
+
+  /// A video is stored in up to 3 pieces. Fetch them once, join them into a file and keep the file for next time.
+  Future<File?> _fetchVideo(Map<String, dynamic> s) async {
+    final id = '${s['_id']}';
+    final f = File('${Directory.systemTemp.path}/story_$id.mp4');
+    if (await f.exists() && await f.length() > 0) return f;
+    final n = ((s['chunks'] as num?) ?? 1).toInt().clamp(1, 4).toInt();
+    final db = FirebaseFirestore.instance;
+    final docs = await Future.wait<DocumentSnapshot<Map<String, dynamic>>>([
+      for (var k = 0; k < n; k++) db.collection('story_images').doc(k == 0 ? id : '${id}_$k').get(),
+    ]).timeout(const Duration(seconds: 30));
+    final out = BytesBuilder();
+    for (final d in docs) {
+      final b = _bytesOf(d.data()?['data']);
+      if (b == null) return null;
+      out.add(b);
+    }
+    await f.writeAsBytes(out.takeBytes(), flush: true);
+    return f;
+  }
+
+  Future<void> _show() async {
+    final gen = ++_gen;
+    _pc.stop();
+    _pc.value = 0;
+    StoryAudio.stop();
+    final old = _vc;
+    _vc = null;
+    if (mounted) {
+      setState(() {
+        _img = null;
+        _loading = true;
+        _failed = false;
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => old?.dispose());
+    final s = _s;
+    final kind = '${s['kind'] ?? 'image'}';
+    final id = '${s['_id']}';
+    final music = MusicTrack.fromMap(s['music']);
+    try {
+      var dur = const Duration(seconds: 7);
+      if (kind == 'image') {
+        final b = await _fetchImage(id);
+        if (gen != _gen) return;
+        if (b == null) throw Exception('no image');
+        _img = b;
+      } else if (kind == 'video') {
+        final f = await _fetchVideo(s);
+        if (gen != _gen) return;
+        if (f == null) throw Exception('no video');
+        final c = VideoPlayerController.file(f);
+        await c.initialize();
+        if (gen != _gen) {
+          c.dispose();
+          return;
+        }
+        await c.setLooping(false);
+        await c.setVolume(music != null ? 0 : 1);
+        _vc = c;
+        final ms = c.value.duration.inMilliseconds;
+        dur = Duration(milliseconds: ms.clamp(2000, 10000).toInt());
+        await c.play();
+      } else {
+        dur = const Duration(seconds: 6);
+      }
+      if (gen != _gen || !mounted) return;
+      setState(() => _loading = false);
+      _pc.duration = dur;
+      _pc.forward(from: 0);
+      if (music != null) StoryAudio.play(music.url);
+      Analytics.track('view_story', {'kind': kind, 'music': music != null ? 1 : 0});
+      _markSeen(id);
+    } catch (_) {
+      if (gen != _gen || !mounted) return;
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+      _pc.duration = const Duration(seconds: 3);
+      _pc.forward(from: 0);
+    }
   }
 
   Future<void> _markSeen(String id) async {
     try {
       final p = await SharedPreferences.getInstance();
       final seen = p.getStringList('seen_stories') ?? <String>[];
-      if (!seen.contains(id)) {
-        seen.add(id);
-        await p.setStringList('seen_stories', seen.length > 300 ? seen.sublist(seen.length - 300) : seen);
-        if (!_mine && widget.me.isNotEmpty) {
-          final name = (await ProfileService.mine()).name;
-          FirebaseFirestore.instance
-              .collection('stories')
-              .doc(id)
-              .collection('views')
-              .doc(widget.me)
-              .set({'name': name, 'time': FieldValue.serverTimestamp()}).then((_) {}, onError: (_) {});
-        }
+      if (seen.contains(id)) return;
+      seen.add(id);
+      await p.setStringList('seen_stories', seen.length > 300 ? seen.sublist(seen.length - 300) : seen);
+      if (!_mine && widget.me.isNotEmpty) {
+        final name = (await ProfileService.mine()).name;
+        FirebaseFirestore.instance
+            .collection('stories')
+            .doc(id)
+            .collection('views')
+            .doc(widget.me)
+            .set({'name': name, 'time': FieldValue.serverTimestamp()}).then((_) {}, onError: (_) {});
       }
     } catch (_) {}
   }
@@ -322,11 +380,25 @@ class _StoryViewerState extends State<_StoryViewer> {
     if (_i > 0) {
       _i--;
       _show();
+    } else {
+      _show();
+    }
+  }
+
+  void _hold(bool on) {
+    if (on) {
+      _pc.stop();
+      _vc?.pause();
+      StoryAudio.pause();
+    } else {
+      if (!_loading) _pc.forward();
+      _vc?.play();
+      StoryAudio.resume();
     }
   }
 
   Future<void> _viewers() async {
-    _timer?.cancel();
+    _hold(true);
     try {
       final s = await FirebaseFirestore.instance
           .collection('stories')
@@ -348,12 +420,13 @@ class _StoryViewerState extends State<_StoryViewer> {
         ),
       );
     } catch (_) {}
-    _timer = Timer(const Duration(seconds: 7), _next);
+    _hold(false);
   }
 
   Future<void> _delete() async {
-    _timer?.cancel();
+    _hold(true);
     final id = '${_s['_id']}';
+    final chunks = ((_s['chunks'] as num?) ?? 1).toInt();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -369,42 +442,82 @@ class _StoryViewerState extends State<_StoryViewer> {
       final b = db.batch();
       b.delete(db.collection('stories').doc(id));
       b.delete(db.collection('story_images').doc(id));
+      for (var k = 1; k < chunks; k++) {
+        b.delete(db.collection('story_images').doc('${id}_$k'));
+      }
       try {
         await b.commit().timeout(const Duration(seconds: 12));
       } catch (_) {}
       if (mounted) Navigator.pop(context);
     } else {
-      _timer = Timer(const Duration(seconds: 7), _next);
+      _hold(false);
     }
+  }
+
+  Widget _background(String kind, Map<String, dynamic> s) {
+    if (_loading) return const Center(child: CircularProgressIndicator(color: Colors.white));
+    if (_failed) return const Center(child: Text('লোড করা যায়নি।', style: TextStyle(color: Colors.white70)));
+    final filter = '${s['filter'] ?? 'none'}';
+    if (kind == 'text') {
+      final g = (s['bg'] as List?)?.map((e) => (e as num).toInt()).toList() ?? kStoryGradients[0];
+      return Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(g[0]), Color(g.length > 1 ? g[1] : g[0])]),
+        ),
+      );
+    }
+    if (kind == 'video') {
+      final c = _vc;
+      if (c == null || !c.value.isInitialized) return const SizedBox();
+      return storyFiltered(
+        filter,
+        FittedBox(
+          fit: BoxFit.cover,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(width: c.value.size.width, height: c.value.size.height, child: VideoPlayer(c)),
+        ),
+      );
+    }
+    final b = _img;
+    if (b == null) return const SizedBox();
+    return storyFiltered(filter, Image.memory(b, fit: BoxFit.cover, gaplessPlayback: true));
   }
 
   @override
   Widget build(BuildContext context) {
-    final caption = '${_s['caption'] ?? ''}';
+    final s = _s;
+    final kind = '${s['kind'] ?? 'image'}';
+    final overlays = overlaysFrom(s['overlays']);
+    final music = MusicTrack.fromMap(s['music']);
+    final caption = '${s['caption'] ?? ''}';
+    final width = MediaQuery.of(context).size.width;
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
         child: Stack(children: [
-          Positioned.fill(
-            child: FutureBuilder<Uint8List?>(
-              future: _img,
-              builder: (_, snap) {
-                if (snap.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final b = snap.data;
-                if (b == null) {
-                  return const Center(child: Text('ছবি লোড করা যায়নি।', style: TextStyle(color: Colors.white)));
-                }
-                return Image.memory(b, fit: BoxFit.contain, gaplessPlayback: true);
-              },
+          Center(
+            child: AspectRatio(
+              aspectRatio: 9 / 16,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: LayoutBuilder(builder: (_, box) {
+                  final w = box.maxWidth, h = box.maxHeight;
+                  return Stack(children: [
+                    Positioned.fill(child: _background(kind, s)),
+                    if (!_loading && !_failed)
+                      for (final o in overlays) storyPlace(o, w, h, storyOverlayContent(o, w)),
+                  ]);
+                }),
+              ),
             ),
           ),
           Positioned.fill(
-            child: Row(children: [
-              Expanded(flex: 1, child: GestureDetector(behavior: HitTestBehavior.translucent, onTap: _prev)),
-              Expanded(flex: 2, child: GestureDetector(behavior: HitTestBehavior.translucent, onTap: _next)),
-            ]),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTapUp: (d) => d.localPosition.dx < width * 0.33 ? _prev() : _next(),
+              onLongPressStart: (_) => _hold(true),
+              onLongPressEnd: (_) => _hold(false),
+            ),
           ),
           Positioned(
             top: 6,
@@ -414,21 +527,34 @@ class _StoryViewerState extends State<_StoryViewer> {
               Row(children: [
                 for (var k = 0; k < widget.stories.length; k++)
                   Expanded(
-                    child: Container(
-                      height: 3,
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      decoration: BoxDecoration(
-                          color: k <= _i ? Colors.white : Colors.white30, borderRadius: BorderRadius.circular(2)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: k == _i
+                          ? AnimatedBuilder(
+                              animation: _pc,
+                              builder: (_, __) => ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: LinearProgressIndicator(
+                                    value: _pc.value, minHeight: 3, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation(Colors.white)),
+                              ),
+                            )
+                          : ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: LinearProgressIndicator(
+                                  value: k < _i ? 1 : 0, minHeight: 3, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation(Colors.white)),
+                            ),
                     ),
                   ),
               ]),
               const SizedBox(height: 8),
               Row(children: [
-                UserAvatar(uid: '${_s['uid']}', size: 34),
+                UserAvatar(uid: '${s['uid']}', size: 34),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text('${_s['name'] ?? ''}',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${s['name'] ?? ''}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                    Text(_ago(s['createdAt']), style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                  ]),
                 ),
                 if (_mine) IconButton(icon: const Icon(Icons.delete_outline, color: Colors.white), onPressed: _delete),
                 IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
@@ -439,24 +565,46 @@ class _StoryViewerState extends State<_StoryViewer> {
             Positioned(
               left: 16,
               right: 16,
-              bottom: _mine ? 70 : 28,
+              bottom: 74,
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
                 child: Text(caption, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 15)),
               ),
             ),
+          if (music != null)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 16,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(6, 5, 12, 5),
+                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(24)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: music.art.isEmpty
+                          ? const Icon(Icons.music_note, color: Colors.white, size: 24)
+                          : Image.network(music.art, width: 28, height: 28, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.music_note, color: Colors.white, size: 24)),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text('${music.title} · ${music.artist}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
           if (_mine)
             Positioned(
-              left: 0,
-              right: 0,
-              bottom: 12,
-              child: Center(
-                child: TextButton.icon(
-                  onPressed: _viewers,
-                  icon: const Icon(Icons.visibility_outlined, color: Colors.white),
-                  label: const Text('কে কে দেখেছে', style: TextStyle(color: Colors.white)),
-                ),
+              right: 10,
+              bottom: 10,
+              child: TextButton.icon(
+                onPressed: _viewers,
+                icon: const Icon(Icons.visibility_outlined, color: Colors.white),
+                label: const Text('কে দেখেছে', style: TextStyle(color: Colors.white)),
               ),
             ),
         ]),

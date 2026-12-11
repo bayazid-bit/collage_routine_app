@@ -19,6 +19,7 @@ import 'features.dart';
 import 'notifications.dart';
 import 'profiles.dart';
 import 'services.dart';
+import 'stories.dart';
 
 Uint8List? _decode(dynamic v) {
   try {
@@ -60,6 +61,26 @@ Map<String, Uint8List> _prepare(Uint8List bytes) {
   return {'full': full, 'thumb': thumb};
 }
 
+Future<Set<String>> _likedLocal() async {
+  final u = FirebaseAuth.instance.currentUser;
+  final p = await SharedPreferences.getInstance();
+  return (p.getStringList('liked_notes_${u?.uid ?? ''}') ?? []).toSet();
+}
+
+Future<void> _setLikedLocal(String id, bool on) async {
+  final u = FirebaseAuth.instance.currentUser;
+  final p = await SharedPreferences.getInstance();
+  final key = 'liked_notes_${u?.uid ?? ''}';
+  final s = (p.getStringList(key) ?? []).toSet();
+  if (on) {
+    s.add(id);
+  } else {
+    s.remove(id);
+  }
+  final l = s.toList();
+  await p.setStringList(key, l.length > 400 ? l.sublist(l.length - 400) : l);
+}
+
 Future<bool> _confirm(BuildContext context, String text) async {
   final r = await showDialog<bool>(
     context: context,
@@ -90,10 +111,11 @@ class _NotesPageState extends State<NotesPage> {
   void initState() {
     super.initState();
     Analytics.track('view_notes');
+    _loadLiked();
   }
 
-  Future<void> _post() async {
-    final kind = await showModalBottomSheet<String>(
+  Future<void> _post([String? presetKind]) async {
+    final kind = presetKind ?? await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(
@@ -129,149 +151,316 @@ class _NotesPageState extends State<NotesPage> {
     }
   }
 
+  final Set<String> _liked = {}; // notes liked on this phone (no extra reads)
+  int _shown = 15;
+
+  Future<void> _loadLiked() async {
+    final s = await _likedLocal();
+    if (mounted) setState(() => _liked.addAll(s));
+  }
+
+  Future<void> _toggleLike(Map<String, dynamic> n) async {
+    final me = FirebaseAuth.instance.currentUser;
+    if (me == null) return;
+    final id = '${n['_id']}';
+    final liking = !_liked.contains(id);
+    final before = ((n['likes'] as num?) ?? 0).toInt();
+    setState(() {
+      if (liking) {
+        _liked.add(id);
+      } else {
+        _liked.remove(id);
+      }
+      n['likes'] = before + (liking ? 1 : -1);
+    });
+    _setLikedLocal(id, liking);
+    try {
+      final db = FirebaseFirestore.instance;
+      final noteRef = db.collection('class_notes').doc(id);
+      final likeRef = noteRef.collection('likes').doc(me.uid);
+      final exists = (await likeRef.get().timeout(const Duration(seconds: 10))).exists;
+      if (exists == liking) return; // already in that state on the server (liked on another phone)
+      final name = (await ProfileService.mine()).name;
+      final b = db.batch();
+      if (liking) {
+        b.set(likeRef, {'uid': me.uid, 'name': name, 'time': FieldValue.serverTimestamp()});
+      } else {
+        b.delete(likeRef);
+      }
+      b.update(noteRef, {'likes': FieldValue.increment(liking ? 1 : -1)});
+      await b.commit().timeout(const Duration(seconds: 15));
+      Analytics.track(liking ? 'like_note' : 'unlike_note');
+      final owner = '${n['uid'] ?? ''}';
+      if (owner.isNotEmpty && owner != me.uid) {
+        final nid = 'like_${id}_${me.uid}';
+        if (liking) {
+          notifyUser(
+            toUid: owner,
+            id: nid,
+            type: 'like',
+            text: '$name আপনার নোটে লাইক দিয়েছেন',
+            extra: {'noteId': id, 'noteTitle': '${n['title'] ?? ''}'},
+          );
+        } else {
+          db.collection('users').doc(owner).collection('notifications').doc(nid).delete().then((_) {}, onError: (_) {});
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          if (liking) {
+            _liked.remove(id);
+          } else {
+            _liked.add(id);
+          }
+          n['likes'] = before;
+        });
+        _setLikedLocal(id, !liking);
+      }
+    }
+  }
+
+  void _open(Map<String, dynamic> n) =>
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => NoteViewer(note: n)));
+
+  void _comments(Map<String, dynamic> n) => Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => NoteCommentsPage(noteId: '${n['_id']}', note: n)));
+
+  Widget _composer(ColorScheme cs) {
+    final me = FirebaseAuth.instance.currentUser?.uid ?? '';
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+        child: Column(children: [
+          Row(children: [
+            UserAvatar(uid: me, size: 40),
+            const SizedBox(width: 10),
+            Expanded(
+              child: GestureDetector(
+                onTap: () => _post(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: cs.outlineVariant),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Text('ক্লাসের জন্য নোট শেয়ার করুন...', style: TextStyle(color: cs.onSurfaceVariant)),
+                ),
+              ),
+            ),
+          ]),
+          const Divider(height: 14),
+          Row(children: [
+            Expanded(
+              child: TextButton.icon(
+                onPressed: () => _post('image'),
+                icon: const Icon(Icons.photo_library_rounded, color: Color(0xFF22C55E)),
+                label: const Text('ছবি'),
+              ),
+            ),
+            Expanded(
+              child: TextButton.icon(
+                onPressed: () => _post('pdf'),
+                icon: const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFEF4444)),
+                label: const Text('PDF'),
+              ),
+            ),
+          ]),
+        ]),
+      ),
+    );
+  }
+
+  Widget _card(ColorScheme cs, Map<String, dynamic> n) {
+    final id = '${n['_id']}';
+    final isPdf = n['type'] == 'pdf';
+    final title = '${n['title'] ?? ''}'.trim();
+    final owner = '${n['uid'] ?? ''}';
+    final bytes = isPdf ? null : _decode(n['thumb']);
+    final likes = ((n['likes'] as num?) ?? 0).toInt();
+    final views = ((n['views'] as num?) ?? 0).toInt();
+    final cmts = ((n['commentCount'] as num?) ?? 0).toInt();
+    final liked = _liked.contains(id);
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      clipBehavior: Clip.antiAlias,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          child: Row(children: [
+            owner.isEmpty
+                ? CircleAvatar(
+                    radius: 20, backgroundColor: cs.primaryContainer, child: Icon(Icons.school_rounded, color: cs.primary))
+                : UserAvatar(uid: owner, size: 40),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(_by(n), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                Text(
+                  [
+                    timeAgoBn(n['createdAt']),
+                    dmy('${n['date']}'),
+                    if (kGroups['${n['group']}'] != null) kGroups['${n['group']}']!,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+              ]),
+            ),
+          ]),
+        ),
+        if (title.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+            child: Text(title, style: const TextStyle(fontSize: 16, height: 1.3)),
+          ),
+        if (isPdf)
+          InkWell(
+            onTap: () => _open(n),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(color: const Color(0xFFFEE2E2), borderRadius: BorderRadius.circular(14)),
+              child: Row(children: [
+                const Icon(Icons.picture_as_pdf_rounded, color: Color(0xFFDC2626), size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${n['fileName'] ?? 'PDF'}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xFF7F1D1D), fontWeight: FontWeight.w700)),
+                    Text('${(((n['fileSize'] as num?) ?? 0) / 1024).round()} KB · খুলতে ট্যাপ করুন',
+                        style: const TextStyle(color: Color(0xFF991B1B), fontSize: 12)),
+                  ]),
+                ),
+              ]),
+            ),
+          )
+        else if (bytes != null)
+          GestureDetector(
+            onTap: () => _open(n),
+            child: AspectRatio(
+              aspectRatio: 4 / 3,
+              child: Image.memory(bytes, width: double.infinity, fit: BoxFit.cover, gaplessPlayback: true),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
+          child: Row(children: [
+            if (Features.likes) ...[
+              Icon(Icons.favorite, size: 16, color: Colors.redAccent.shade200),
+              const SizedBox(width: 4),
+              Text('$likes', style: TextStyle(color: cs.onSurfaceVariant)),
+              const SizedBox(width: 14),
+            ],
+            Icon(Icons.mode_comment_outlined, size: 16, color: cs.onSurfaceVariant),
+            const SizedBox(width: 4),
+            Text('$cmts', style: TextStyle(color: cs.onSurfaceVariant)),
+            const Spacer(),
+            Icon(Icons.visibility_outlined, size: 16, color: cs.onSurfaceVariant),
+            const SizedBox(width: 4),
+            Text('$views', style: TextStyle(color: cs.onSurfaceVariant)),
+          ]),
+        ),
+        const Divider(height: 8),
+        Row(children: [
+          if (Features.likes)
+            Expanded(
+              child: TextButton.icon(
+                onPressed: () => _toggleLike(n),
+                icon: Icon(liked ? Icons.favorite : Icons.favorite_border, color: liked ? Colors.redAccent : null),
+                label: Text('লাইক', style: TextStyle(color: liked ? Colors.redAccent : null)),
+              ),
+            ),
+          Expanded(
+            child: TextButton.icon(
+              onPressed: () => _comments(n),
+              icon: const Icon(Icons.mode_comment_outlined),
+              label: const Text('কমেন্ট'),
+            ),
+          ),
+          Expanded(
+            child: TextButton.icon(
+              onPressed: () => _open(n),
+              icon: Icon(isPdf ? Icons.open_in_new : Icons.fullscreen),
+              label: Text(isPdf ? 'খুলুন' : 'বড় করুন'),
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(title: const Text('ক্লাস নোট')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _post,
-        icon: const Icon(Icons.add_a_photo_outlined),
-        label: const Text('নোট পোস্ট করুন'),
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: DropdownButtonFormField<String>(
-              initialValue: _group,
-              decoration: const InputDecoration(
-                  border: OutlineInputBorder(), prefixIcon: Icon(Icons.school_outlined)),
-              items: [
-                for (final e in kGroups.entries)
-                  DropdownMenuItem(value: e.key, child: Text(e.value)),
-              ],
-              onChanged: (v) => setState(() => _group = v ?? _group),
-            ),
-          ),
-          Expanded(
-            child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: FirebaseFirestore.instance
-                  .collection('class_notes')
-                  .where('group', whereIn: [_group, 'all']).snapshots(),
-              builder: (context, snap) {
-                if (snap.hasError) return const Center(child: Text('নোট লোড করা যায়নি।'));
-                if (!snap.hasData) return const Center(child: CircularProgressIndicator());
-                final notes = snap.data!.docs
-                    .map((d) => <String, dynamic>{...d.data(), '_id': d.id})
-                    .toList()
-                  ..sort((a, b) {
-                    final c = '${b['date']}'.compareTo('${a['date']}');
-                    if (c != 0) return c;
-                    final ta = a['createdAt'] is Timestamp ? (a['createdAt'] as Timestamp).seconds : 1 << 40;
-                    final tb = b['createdAt'] is Timestamp ? (b['createdAt'] as Timestamp).seconds : 1 << 40;
-                    return tb.compareTo(ta);
-                  });
-                if (notes.isEmpty) {
-                  return Center(
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.photo_library_outlined, size: 56, color: cs.outline),
-                      const SizedBox(height: 10),
-                      Text('এখনো কোনো নোট নেই। প্রথম নোটটি আপনি পোস্ট করুন!',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: cs.outline, fontSize: 16)),
-                    ]),
-                  );
-                }
-                final byDate = <String, List<Map<String, dynamic>>>{};
-                for (final n in notes) {
-                  byDate.putIfAbsent('${n['date']}', () => []).add(n);
-                }
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-                  children: [
-                    for (final e in byDate.entries) ...[
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6, bottom: 8),
-                        child: Text('${dayBn(e.key)}, ${dmy(e.key)}',
-                            style: TextStyle(
-                                fontSize: 16, fontWeight: FontWeight.w800, color: cs.primary)),
-                      ),
-                      GridView.count(
-                        crossAxisCount: 2,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        mainAxisSpacing: 10,
-                        crossAxisSpacing: 10,
-                        childAspectRatio: 1.05,
-                        children: [for (final n in e.value) _tile(context, n)],
-                      ),
-                      const SizedBox(height: 10),
-                    ],
+      body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+        stream: FirebaseFirestore.instance
+            .collection('class_notes')
+            .where('group', whereIn: [_group, 'all']).snapshots(),
+        builder: (context, snap) {
+          final notes = (snap.data?.docs ?? [])
+              .map((d) => <String, dynamic>{...d.data(), '_id': d.id})
+              .toList()
+            ..sort((a, b) {
+              final ta = a['createdAt'] is Timestamp ? (a['createdAt'] as Timestamp).millisecondsSinceEpoch : 1 << 50;
+              final tb = b['createdAt'] is Timestamp ? (b['createdAt'] as Timestamp).millisecondsSinceEpoch : 1 << 50;
+              return tb.compareTo(ta);
+            });
+          final shown = notes.take(_shown).toList();
+          return ListView(
+            padding: const EdgeInsets.only(bottom: 40),
+            children: [
+              const StoriesBar(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+                child: DropdownButtonFormField<String>(
+                  initialValue: _group,
+                  decoration: const InputDecoration(
+                      isDense: true, border: OutlineInputBorder(), prefixIcon: Icon(Icons.school_outlined)),
+                  items: [
+                    for (final e in kGroups.entries) DropdownMenuItem(value: e.key, child: Text(e.value)),
                   ],
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _tile(BuildContext context, Map<String, dynamic> n) {
-    final bytes = n['type'] == 'pdf' ? null : _decode(n['thumb']);
-    final title = '${n['title'] ?? ''}'.trim();
-    return GestureDetector(
-      onTap: () => Navigator.of(context)
-          .push(MaterialPageRoute(builder: (_) => NoteViewer(note: n))),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            bytes == null
-                ? Container(
-                    color: n['type'] == 'pdf' ? const Color(0xFFFEE2E2) : Colors.black12,
-                    child: Center(
-                        child: Icon(n['type'] == 'pdf' ? Icons.picture_as_pdf_rounded : Icons.broken_image,
-                            size: n['type'] == 'pdf' ? 56 : 24,
-                            color: n['type'] == 'pdf' ? const Color(0xFFDC2626) : null)))
-                : Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(10, 18, 10, 8),
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Colors.transparent, Colors.black87]),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (title.isNotEmpty)
-                      Text(title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              color: Colors.white, fontWeight: FontWeight.w600)),
-                    Text(_by(n),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white70, fontSize: 11)),
-                    if (Features.likes)
-                      Text('♥ ${n['likes'] ?? 0}   👁 ${n['views'] ?? 0}',
-                          style: const TextStyle(color: Colors.white70, fontSize: 11)),
-                  ],
+                  onChanged: (v) => setState(() {
+                    _group = v ?? _group;
+                    _shown = 15;
+                  }),
                 ),
               ),
-            ),
-          ],
-        ),
+              _composer(cs),
+              if (snap.hasError)
+                const Padding(padding: EdgeInsets.all(32), child: Center(child: Text('নোট লোড করা যায়নি।')))
+              else if (!snap.hasData)
+                const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
+              else if (notes.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(40),
+                  child: Column(children: [
+                    Icon(Icons.dynamic_feed_rounded, size: 56, color: cs.outline),
+                    const SizedBox(height: 10),
+                    Text('এখনো কোনো নোট নেই। প্রথম নোটটি আপনি পোস্ট করুন!',
+                        textAlign: TextAlign.center, style: TextStyle(color: cs.outline, fontSize: 16)),
+                  ]),
+                )
+              else ...[
+                for (final n in shown) _card(cs, n),
+                if (notes.length > shown.length)
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: OutlinedButton(
+                      onPressed: () => setState(() => _shown += 15),
+                      child: Text('আরও দেখুন (${notes.length - shown.length}টি বাকি)'),
+                    ),
+                  ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -683,6 +872,7 @@ class _NoteViewerState extends State<NoteViewer> {
     if (me == null) return;
     try {
       final s = await _noteRef.collection('likes').doc(me.uid).get().timeout(const Duration(seconds: 8));
+      _setLikedLocal(_id, s.exists);
       if (mounted) setState(() => _liked = s.exists);
     } catch (_) {}
     _registerView(me);
@@ -728,6 +918,7 @@ class _NoteViewerState extends State<NoteViewer> {
       }
       b.update(_noteRef, {'likes': FieldValue.increment(liking ? 1 : -1)});
       await b.commit().timeout(const Duration(seconds: 15));
+      _setLikedLocal(_id, liking);
       Analytics.track(liking ? 'like_note' : 'unlike_note');
       final owner = '${widget.note['uid'] ?? ''}';
       if (owner.isNotEmpty && owner != me.uid) {
@@ -1017,12 +1208,16 @@ class _NoteCommentsPageState extends State<NoteCommentsPage> {
     try {
       final name = (await ProfileService.mine()).name;
       final ref = _col.doc();
-      await ref.set({
+      final b = FirebaseFirestore.instance.batch();
+      b.set(ref, {
         'uid': u.uid,
         'name': name,
         'text': text,
         'time': FieldValue.serverTimestamp(),
-      }).timeout(const Duration(seconds: 12));
+      });
+      b.update(FirebaseFirestore.instance.collection('class_notes').doc(widget.noteId),
+          {'commentCount': FieldValue.increment(1)});
+      await b.commit().timeout(const Duration(seconds: 12));
       _ctl.clear();
       Analytics.track('comment_note');
       notifyUser(
@@ -1042,7 +1237,11 @@ class _NoteCommentsPageState extends State<NoteCommentsPage> {
   Future<void> _delete(QueryDocumentSnapshot<Map<String, dynamic>> d) async {
     if (!await _confirm(context, 'কমেন্টটি মুছবেন?')) return;
     try {
-      await d.reference.delete().timeout(const Duration(seconds: 10));
+      final b = FirebaseFirestore.instance.batch();
+      b.delete(d.reference);
+      b.update(FirebaseFirestore.instance.collection('class_notes').doc(widget.noteId),
+          {'commentCount': FieldValue.increment(-1)});
+      await b.commit().timeout(const Duration(seconds: 10));
       await _load();
     } catch (_) {
       _say('মোছা যায়নি।');

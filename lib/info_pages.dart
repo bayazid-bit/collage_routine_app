@@ -115,6 +115,12 @@ class AboutAppPage extends StatelessWidget {
             'and updates automatically when you are online.\n\n'
             'You also receive notices from the college, such as sudden vacations. '
             'Dismiss a notice and it will not appear again.\n\n\nDeveloped by MD.Bayazid, CEO of AlienTech BD ( ajayra softwares Ltd.)'),
+        _h('Unofficial app'),
+        const Text('This is an independent, unofficial app made by a student for students. '
+            'It is not made, run, endorsed or approved by Ramganj Government College or any college authority. '
+            'Notices shown here are shared in good faith; always check important news with the college.\n\n'
+            'এটি শিক্ষার্থীদের তৈরি অনানুষ্ঠানিক অ্যাপ। রামগঞ্জ সরকারি কলেজ কর্তৃপক্ষের সাথে এর কোনো সম্পর্ক বা অনুমোদন নেই। '
+            'গুরুত্বপূর্ণ খবর কলেজ থেকে যাচাই করে নেবেন।'),
         _h('Version'),
         const Text('1.0.0'),
         const Text("when the whole space is dark why the stars alone spark",
@@ -195,9 +201,9 @@ class PrivacyPage extends StatelessWidget {
             'notice, your account ID and the time.\n'
             '• App usage: each time you open the app we record the time and your '
             'approximate location, so we can count how often the app is used.\n'
-            '• Approximate location: location access is required to use the app. '
-            'We record your approximate (coarse) location when you open the app and '
-            'when you open or dismiss a notice.\n'
+            '• Approximate location (optional): if you allow it, the app reads the approximate location '
+            'your phone has already saved (made by other apps). It never uses GPS and never asks the phone '
+            'for a new location. It is recorded when you open the app, open a note, or read a notice.\n'
             '• Notification token: used to deliver push notifications to your phone.\n'
             '• Your own classes: classes you add yourself are stored privately under '
             'your account and can be seen only by you.\n'
@@ -214,7 +220,9 @@ class PrivacyPage extends StatelessWidget {
             '• Profile, chat and likes: the name and picture you choose, the messages you send '
             'to other students or groups, your @mentions, and the notes you like or view. '
             'Students in a chat can read its messages, and the admin can read chats to keep '
-            'the app safe.'),
+            'the app safe.\n'
+            '• Stories: the pictures, videos, text and songs you add to a story, visible to other students for 24 hours. '
+            'Songs are only 30-second previews streamed from Apple\'s public music service; we do not store the music.'),
         _h('How we use it'),
         const Text('• To sign you in and keep your account secure.\n'
             '• To let the app admin know that notices were seen.\n'
@@ -228,8 +236,8 @@ class PrivacyPage extends StatelessWidget {
             'advertisers.'),
         _h('Your choices'),
         const Text(
-            'You can turn off location permission in your phone settings, but the app '
-            'will not work until it is turned on again. You can sign out from the '
+            'Location and notifications are optional: you can turn them off in your phone settings '
+            'and the app keeps working (you will miss push alerts). You can sign out from the '
             'menu. To request deletion of your data, contact the author.'),
         _h('Contact'),
         const Text('Bayazid, CEO, AlienTech BD\nEmail: bayazid.mtu@gmail.com'),

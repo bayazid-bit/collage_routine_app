@@ -33,32 +33,23 @@ int _ageMin(Position p) {
   return t == null ? 99999 : DateTime.now().difference(t).inMinutes;
 }
 
-/// Best-effort coarse location, passive first. Never asks for permission by itself.
-/// Returns null when location is off or unavailable; callers must work without it.
+/// Best-effort coarse location, PASSIVE ONLY: we read the location Android already saved
+/// (made by other apps). We never ask the phone for a new fix, never use GPS, never wait.
+/// Returns null when the permission is not granted or the phone has no saved location.
+///  passive : saved fix not older than 2 hours
+///  stale   : saved fix older than 2 hours (up to 3 days); the age is stored in locAgeMin
 Future<LocationResult?> _bestPosition() async {
   try {
     final perm = await Geolocator.checkPermission();
     if (perm != LocationPermission.whileInUse && perm != LocationPermission.always) return null;
+    final p = await Geolocator.getLastKnownPosition();
+    if (p == null) return null;
+    final age = _ageMin(p);
+    if (age > 3 * 24 * 60) return null;
+    return LocationResult(p.latitude, p.longitude, p.accuracy, age <= 120 ? 'passive' : 'stale', age);
   } catch (_) {
     return null;
   }
-  Position? cached;
-  try {
-    cached = await Geolocator.getLastKnownPosition();
-  } catch (_) {}
-  if (cached != null && _ageMin(cached) <= 15 && cached.accuracy <= 3000) {
-    return LocationResult(cached.latitude, cached.longitude, cached.accuracy, 'passive', _ageMin(cached));
-  }
-  try {
-    final p = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.low, timeLimit: Duration(seconds: 8)));
-    return LocationResult(p.latitude, p.longitude, p.accuracy, 'active', 0);
-  } catch (_) {}
-  if (cached != null && _ageMin(cached) <= 24 * 60) {
-    return LocationResult(cached.latitude, cached.longitude, cached.accuracy, 'stale', _ageMin(cached));
-  }
-  return null;
 }
 
 class Dismissed {
@@ -77,14 +68,7 @@ class Dismissed {
 Future<void> recordNoticeRead(String noticeId) async {
   final u = FirebaseAuth.instance.currentUser;
   if (u == null) return;
-  LocationResult? loc;
-  try {
-    var p = await Geolocator.checkPermission();
-    if (p == LocationPermission.denied) {
-      p = await Geolocator.requestPermission();
-    }
-    loc = await _bestPosition();
-  } catch (_) {}
+  final loc = await _bestPosition();
   FirebaseFirestore.instance
       .collection('notice_reads')
       .doc('${noticeId}_${u.uid}')
@@ -178,6 +162,7 @@ Future<void> recordAppOpen() async {
       {'totalOpens': FieldValue.increment(1)}, SetOptions(merge: true));
 
   prefetchAllRoutines(); // not awaited: runs in the background
+  _countActiveUser(u.uid); // not awaited
 }
 
 /// Logs that this student opened a note (admin panel > Note views).
@@ -227,5 +212,25 @@ Future<void> prefetchAllRoutines() async {
     await db.collection('routine').get(const GetOptions(source: Source.server)).timeout(const Duration(seconds: 40));
     await db.collection('exams').get(const GetOptions(source: Source.server)).timeout(const Duration(seconds: 40));
     await p.setInt('routine_prefetch_at', now);
+  } catch (_) {}
+}
+
+/// Counts this person once per day (dau) and once per install (new_installs) in analytics_daily.
+Future<void> _countActiveUser(String uid) async {
+  try {
+    final p = await SharedPreferences.getInstance();
+    final d = DateTime.now();
+    final day = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final isNew = !p.containsKey('first_open_$uid');
+    if (!isNew && p.getString('dau_$uid') == day) return;
+    await p.setString('dau_$uid', day);
+    if (isNew) await p.setInt('first_open_$uid', d.millisecondsSinceEpoch);
+    FirebaseFirestore.instance.collection('analytics_daily').doc(day).set({
+      'date': day,
+      'counts': {
+        'dau': FieldValue.increment(1),
+        if (isNew) 'new_installs': FieldValue.increment(1),
+      },
+    }, SetOptions(merge: true)).then((_) {}, onError: (_) {});
   } catch (_) {}
 }
