@@ -14,11 +14,19 @@
       },
       "oauth_client": [
         {
-          "client_id": "171055167289-j3cfvg5ommsln981kkaljhk9kg16dud0.apps.googleusercontent.com",
+          "client_id": "171055167289-1n3l4dlb8h2q5fc827mvgmroffpbjj34.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.alientechbd.college_routine",
-            "certificate_hash": "954539402c25e482c4d4af99b5385beca4397815"
+            "certificate_hash": "b2366e83f0f8adfeb88ef8aab1609e6fa4a2e5bd"
+          }
+        },
+        {
+          "client_id": "171055167289-sc63sbis0fcgf733p4u9geklphu3c5e7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.alientechbd.college_routine",
+            "certificate_hash": "3ebd793b73784c07be84833323b74c82513b75fb"
           }
         },
         {
