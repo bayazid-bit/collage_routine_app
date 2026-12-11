@@ -196,9 +196,11 @@ class _StoryEditorPageState extends State<StoryEditorPage> {
         }
         durSec = _len.ceil();
         try {
-          final tb = await VideoCompress.getByteThumbnail(widget.videoFile!.path, quality: 50);
-          final t = await compute(prepStoryThumb, tb);
-          if (t.isNotEmpty) thumb = 'data:image/jpeg;base64,${base64Encode(t)}';
+          final Uint8List? tb = await VideoCompress.getByteThumbnail(widget.videoFile!.path, quality: 50);
+          if (tb != null && tb.isNotEmpty) {
+            final t = await compute(prepStoryThumb, tb);
+            if (t.isNotEmpty) thumb = 'data:image/jpeg;base64,${base64Encode(t)}';
+          }
         } catch (_) {}
       }
 
