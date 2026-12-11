@@ -64,7 +64,7 @@ jobs:
             echo
             echo "Signer certificate (compare with your installed app):"
             echo '```'
-            "$APKSIGNER" verify --print-certs "$APK" | grep -E "SHA-256|DN"
+            "$APKSIGNER" verify --print-certs "$APK" | grep -E "SHA-1|SHA-256|DN"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
