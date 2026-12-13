@@ -9,9 +9,14 @@ import 'package:flutter/material.dart';
 /// from Apple's public iTunes service when the story is viewed; we never store the music.
 class MusicTrack {
   final String id, title, artist, art, url;
-  const MusicTrack({required this.id, required this.title, required this.artist, required this.art, required this.url});
+  /// true for full-length licensed songs; [start] is where playback begins (seconds); [dur] is the song length.
+  final bool full;
+  final int start, dur;
+  const MusicTrack({required this.id, required this.title, required this.artist, required this.art, required this.url, this.full = false, this.start = 0, this.dur = 30});
 
-  Map<String, dynamic> toMap() => {'id': id, 'title': title, 'artist': artist, 'art': art, 'url': url};
+  MusicTrack withStart(int s) => MusicTrack(id: id, title: title, artist: artist, art: art, url: url, full: full, start: s, dur: dur);
+
+  Map<String, dynamic> toMap() => {'id': id, 'title': title, 'artist': artist, 'art': art, 'url': url, if (full) 'full': true, if (start > 0) 's': start, if (full) 'd': dur};
 
   static MusicTrack? fromMap(dynamic m) {
     if (m is! Map) return null;
@@ -22,9 +27,19 @@ class MusicTrack {
         title: '${m['title'] ?? ''}',
         artist: '${m['artist'] ?? ''}',
         art: '${m['art'] ?? ''}',
-        url: url);
+        url: url,
+        full: m['full'] == true,
+        start: ((m['s'] as num?) ?? 0).toInt(),
+        dur: ((m['d'] as num?) ?? 30).toInt());
   }
 }
+
+/// FULL-LENGTH songs that are legal to use: free-licensed (Creative Commons) music from Jamendo.
+/// Register a free account at https://devportal.jamendo.com , create an app, and paste its "client id" here.
+/// Leave it empty to hide the tab. Jamendo's licence allows free, non-commercial use with credit to the artist.
+/// NOTE: songs by Bollywood / Bangladeshi / Pakistani labels are copyrighted. They cannot be used in full, even inside
+/// your own app, without a licence from the label. That is why only the 30-second previews are offered for them.
+const kJamendoClientId = '';
 
 /// Trending and search through Apple's free public iTunes / Apple Music charts (no account or key needed).
 /// Songs from Bangladesh, India and Pakistan: each tab tries that country's chart first and falls back
@@ -87,8 +102,34 @@ class MusicService {
     return [];
   }
 
-  /// Trending songs for 'bd', 'in' or 'pk'. Cached for 30 minutes.
+  /// Free-licensed full songs (Jamendo). Needs [kJamendoClientId].
+  static Future<List<MusicTrack>> jamendo(String term) async {
+    if (kJamendoClientId.isEmpty) return [];
+    final q = term.trim().isEmpty ? '&order=popularity_week' : '&search=${Uri.encodeQueryComponent(term.trim())}';
+    final json = await _getJson('https://api.jamendo.com/v3.0/tracks/?client_id=$kJamendoClientId&format=json&limit=30&audioformat=mp32&imagesize=100$q');
+    final out = <MusicTrack>[];
+    try {
+      for (final r in (json is Map ? json['results'] : null) as List? ?? const []) {
+        if (r is! Map) continue;
+        final url = '${r['audio'] ?? ''}';
+        if (url.isEmpty) continue;
+        out.add(MusicTrack(
+          id: 'j${r['id']}',
+          title: '${r['name'] ?? ''}',
+          artist: '${r['artist_name'] ?? ''}',
+          art: '${r['image'] ?? ''}',
+          url: url,
+          full: true,
+          dur: int.tryParse('${r['duration'] ?? 30}') ?? 30,
+        ));
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  /// Trending songs for 'bd', 'in' or 'pk' (30-second previews), or 'full' (free-licensed full songs). Cached for 30 minutes.
   static Future<List<MusicTrack>> trending(String cc) async {
+    if (cc == 'full') return jamendo('');
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_cache[cc] != null && now - (_cacheAt[cc] ?? 0) < 30 * 60 * 1000) return _cache[cc]!;
     var out = <MusicTrack>[];
@@ -124,11 +165,11 @@ class MusicService {
 class StoryAudio {
   static final AudioPlayer _p = AudioPlayer();
 
-  static Future<void> play(String url, {bool loop = true}) async {
+  static Future<void> play(String url, {bool loop = true, int start = 0}) async {
     try {
       await _p.stop();
       await _p.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.stop);
-      await _p.play(UrlSource(url));
+      await _p.play(UrlSource(url), position: start > 0 ? Duration(seconds: start) : null);
     } catch (_) {}
   }
 
@@ -205,7 +246,7 @@ class _MusicSheetState extends State<_MusicSheet> {
       final t = v.trim();
       if (t.isEmpty) return _loadTrending();
       setState(() => _loading = true);
-      final r = await MusicService.search(t, cc: _cc == 'bd' ? 'in' : _cc);
+      final r = _cc == 'full' ? await MusicService.jamendo(t) : await MusicService.search(t, cc: _cc == 'bd' ? 'in' : _cc);
       if (mounted) {
         setState(() {
           _items = r;
@@ -245,11 +286,11 @@ class _MusicSheetState extends State<_MusicSheet> {
       SizedBox(
         height: 44,
         child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), children: [
-          for (final e in MusicService.regions.entries)
+          for (final e in {...MusicService.regions, if (kJamendoClientId.isNotEmpty) 'full': 'ফুল গান (ফ্রি)'}.entries)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: ChoiceChip(
-                label: Text('🔥 ${e.value}'),
+                label: Text(e.key == 'full' ? '🎵 ${e.value}' : '🔥 ${e.value}'),
                 selected: _cc == e.key,
                 onSelected: (_) {
                   _q.clear();
@@ -291,7 +332,7 @@ class _MusicSheetState extends State<_MusicSheet> {
       ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-        child: Text('৩০ সেকেন্ডের প্রিভিউ, Apple Music/iTunes থেকে। গান আমরা সংরক্ষণ করি না।',
+        child: Text(_cc == 'full' ? 'ফ্রি-লাইসেন্স করা পুরো গান (Jamendo, শিল্পীর ক্রেডিটসহ)।' : '৩০ সেকেন্ডের প্রিভিউ, Apple Music/iTunes থেকে। গান আমরা সংরক্ষণ করি না।',
             textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: cs.outline)),
       ),
     ]);

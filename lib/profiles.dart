@@ -18,7 +18,9 @@ import 'constants.dart';
 class Profile {
   final String uid, name;
   final String? photo, googlePhoto, group;
-  Profile({required this.uid, required this.name, this.photo, this.googlePhoto, this.group});
+  /// Who may see this person's photo: all | class | none (their privacy choice)
+  final String? pvPhoto;
+  Profile({required this.uid, required this.name, this.photo, this.googlePhoto, this.group, this.pvPhoto});
 
   late final Uint8List? bytes = _decode(photo);
 
@@ -38,6 +40,7 @@ class Profile {
         photo: m['photo'] as String?,
         googlePhoto: m['googlePhoto'] as String?,
         group: m['group'] as String?,
+        pvPhoto: m['pvPhoto'] as String?,
       );
 }
 
@@ -57,6 +60,8 @@ class ProfileService {
   static final Map<String, Profile> _mem = {};
   static const _ttlMs = 12 * 3600 * 1000;
   static Profile? _mine;
+  /// My own class (used by the privacy choices "my class only").
+  static String? get myGroup => _mine?.group;
   static Future<Profile>? _fut;
 
   static Profile? peek(String uid) => _mem[uid];
@@ -188,7 +193,11 @@ class AvatarView extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     ImageProvider? image;
-    if (p.bytes != null) {
+    final me = FirebaseAuth.instance.currentUser?.uid;
+    final hidden = p.uid != me && (p.pvPhoto == 'none' || (p.pvPhoto == 'class' && p.group != ProfileService.myGroup));
+    if (hidden) {
+      image = null;
+    } else if (p.bytes != null) {
       image = MemoryImage(p.bytes!);
     } else if ((p.googlePhoto ?? '').isNotEmpty) {
       image = NetworkImage(p.googlePhoto!);

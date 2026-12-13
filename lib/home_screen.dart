@@ -9,6 +9,7 @@ import 'exam_page.dart';
 import 'links.dart';
 import 'info_pages.dart';
 import 'notes_page.dart';
+import 'suggestions_page.dart';
 import 'services.dart';
 import 'share_gate.dart';
 import 'theme.dart';
@@ -369,35 +370,59 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _quickActions() {
-    Widget btn(IconData icon, String label, VoidCallback onTap, {int badge = 0}) => Expanded(
-          child: FilledButton.tonalIcon(
-            style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10)),
-            onPressed: onTap,
-            icon: Badge(isLabelVisible: badge > 0, label: Text('$badge'), child: Icon(icon, size: 20)),
-            label: Text(label, style: const TextStyle(fontSize: 13)),
+    Widget tile(IconData icon, String label, String sub, List<Color> colors, VoidCallback onTap, {int badge = 0}) => InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Ink(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(colors: colors, begin: Alignment.topLeft, end: Alignment.bottomRight),
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [BoxShadow(color: colors.last.withValues(alpha: .28), blurRadius: 10, offset: const Offset(0, 4))],
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(children: [
+                Badge(isLabelVisible: badge > 0, label: Text('$badge'), child: Icon(icon, color: Colors.white, size: 30)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                    Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                  ]),
+                ),
+              ]),
+            ),
           ),
         );
+    final tiles = <Widget>[
+      tile(Icons.photo_library_rounded, 'ক্লাস নোট', 'ফিড, লাইক, কমেন্ট', const [Color(0xFF6366F1), Color(0xFF8B5CF6)], () {
+        Analytics.track('tap_class_notes');
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => NotesPage(group: _group)));
+      }),
+      tile(Icons.lightbulb_rounded, 'পরীক্ষার সাজেশন', 'সাজেশন দিন ও নিন', const [Color(0xFFF59E0B), Color(0xFFEF4444)], () {
+        Analytics.track('tap_suggestions');
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => SuggestionsPage(group: _group)));
+      }),
+      tile(Icons.event_note_rounded, 'পরীক্ষার রুটিন', 'তারিখ ও সময়', const [Color(0xFF0EA5E9), Color(0xFF2563EB)], () {
+        Analytics.track('view_exams');
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => ExamsPage(group: _group)));
+      }),
+      if (Features.chat)
+        tile(Icons.forum_rounded, 'চ্যাট ও স্টোরি', 'মেসেজ, গ্রুপ, স্টোরি', const [Color(0xFF10B981), Color(0xFF059669)], () async {
+          await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ChatsPage()));
+          _loadChatBadge();
+        }, badge: _chatUnread),
+    ];
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
-        children: [
-          btn(Icons.photo_library_outlined, 'ক্লাস নোট', () {
-            Analytics.track('tap_class_notes');
-            Navigator.of(context).push(MaterialPageRoute(builder: (_) => NotesPage(group: _group)));
-          }),
-          const SizedBox(width: 8),
-          btn(Icons.event_note_outlined, 'পরীক্ষা', () {
-            Analytics.track('view_exams');
-            Navigator.of(context).push(MaterialPageRoute(builder: (_) => ExamsPage(group: _group)));
-          }),
-          if (Features.chat) ...[
-            const SizedBox(width: 8),
-            btn(Icons.forum_outlined, 'চ্যাট', () async {
-              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ChatsPage()));
-              _loadChatBadge();
-            }, badge: _chatUnread),
-          ],
-        ],
+      child: GridView.count(
+        crossAxisCount: 2,
+        mainAxisSpacing: 10,
+        crossAxisSpacing: 10,
+        childAspectRatio: 2.15,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        children: tiles,
       ),
     );
   }

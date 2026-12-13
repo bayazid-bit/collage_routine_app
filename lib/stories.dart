@@ -9,14 +9,15 @@ import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'analytics.dart';
+import 'chat.dart';
 import 'music.dart';
 import 'profiles.dart';
 import 'story_editor.dart';
 import 'story_kit.dart';
 
-/// Stories (like Facebook / Instagram): picture, video (up to 8 s) or text, with fonts, colours, emoji,
-/// filters and a song. Cheap by design: the bar reads at most 40 small thumbnails (cached for 3 minutes);
-/// the full picture or video is read only when someone opens that story.
+/// Stories, Instagram style: picture, video (up to 8 s) or text page, with fonts, colours, emoji, drawing,
+/// filters and music. The bar reads at most 40 small thumbnails (cached for 3 minutes); the full picture or
+/// video is read only when someone opens that story.
 
 Uint8List? _bytesOf(dynamic v) {
   try {
@@ -106,13 +107,11 @@ class _StoriesBarState extends State<StoriesBar> {
       if (c == 'text') {
         page = const StoryEditorPage(textOnly: true);
       } else if (c == 'cam' || c == 'gal') {
-        final f = await picker.pickImage(
-            source: c == 'cam' ? ImageSource.camera : ImageSource.gallery, maxWidth: 1600, maxHeight: 1600, imageQuality: 88);
+        final f = await picker.pickImage(source: c == 'cam' ? ImageSource.camera : ImageSource.gallery, maxWidth: 1600, maxHeight: 1600, imageQuality: 88);
         if (f == null) return;
         page = StoryEditorPage(imageBytes: await f.readAsBytes());
       } else {
-        final f = await picker.pickVideo(
-            source: c == 'vcam' ? ImageSource.camera : ImageSource.gallery, maxDuration: const Duration(seconds: 30));
+        final f = await picker.pickVideo(source: c == 'vcam' ? ImageSource.camera : ImageSource.gallery, maxDuration: const Duration(seconds: 30));
         if (f == null) return;
         page = StoryEditorPage(videoFile: File(f.path));
       }
@@ -121,7 +120,7 @@ class _StoriesBarState extends State<StoriesBar> {
       return;
     }
     final w = page;
-    if (w == null || !mounted) return;
+    if (!mounted) return;
     final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(fullscreenDialog: true, builder: (_) => w));
     if (ok == true) {
       _say('স্টোরি পোস্ট হয়েছে। ২৪ ঘণ্টা থাকবে।');
@@ -129,18 +128,12 @@ class _StoriesBarState extends State<StoriesBar> {
     }
   }
 
-  Future<void> _open(List<Map<String, dynamic>> stories) async {
-    await Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => _StoryViewer(stories: stories, me: _me)));
-    await _load(force: true);
-  }
-
-  Widget _thumb(Map<String, dynamic> s, ColorScheme cs) {
+  Widget _thumb(Map<String, dynamic> s) {
     final bytes = _bytesOf(s['thumb']);
     if (bytes != null && bytes.isNotEmpty) {
       return Stack(fit: StackFit.expand, children: [
         Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true),
-        if ('${s['kind']}' == 'video')
-          const Align(alignment: Alignment.bottomRight, child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.play_circle_fill, size: 16, color: Colors.white))),
+        if ('${s['kind']}' == 'video') const Align(alignment: Alignment.bottomRight, child: Padding(padding: EdgeInsets.all(3), child: Icon(Icons.play_circle_fill, size: 16, color: Colors.white))),
       ]);
     }
     final g = (s['bg'] as List?)?.map((e) => (e as num).toInt()).toList() ?? kStoryGradients[0];
@@ -157,9 +150,18 @@ class _StoriesBarState extends State<StoriesBar> {
     for (final s in _items) {
       byUser.putIfAbsent('${s['uid']}', () => []).add(s);
     }
-    final users = byUser.keys.toList();
+    // my story first, then people with new stories, then the ones you have already seen
+    bool seenAll(String u) => byUser[u]!.every((s) => _seen.contains(s['_id']));
+    final users = byUser.keys.toList()
+      ..sort((a, b) {
+        if (a == _me) return -1;
+        if (b == _me) return 1;
+        final sa = seenAll(a) ? 1 : 0, sb = seenAll(b) ? 1 : 0;
+        return sa.compareTo(sb);
+      });
+    final groups = [for (final u in users) byUser[u]!.reversed.toList()]; // oldest first inside a person
     return SizedBox(
-      height: 104,
+      height: 108,
       child: ListView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
@@ -167,44 +169,61 @@ class _StoriesBarState extends State<StoriesBar> {
           GestureDetector(
             onTap: _add,
             child: SizedBox(
-              width: 72,
+              width: 74,
               child: Column(children: [
-                Container(
-                  width: 58,
-                  height: 58,
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primaryContainer),
-                  child: _busy
-                      ? const Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator(strokeWidth: 2))
-                      : Icon(Icons.add, color: cs.primary, size: 28),
-                ),
-                const SizedBox(height: 4),
+                Stack(clipBehavior: Clip.none, children: [
+                  Container(
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(shape: BoxShape.circle, color: cs.primaryContainer),
+                    child: _busy ? const Padding(padding: EdgeInsets.all(16), child: CircularProgressIndicator(strokeWidth: 2)) : UserAvatar(uid: _me, size: 60),
+                  ),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(color: const Color(0xFF3B82F6), shape: BoxShape.circle, border: Border.all(color: cs.surface, width: 2)),
+                      child: const Icon(Icons.add, size: 15, color: Colors.white),
+                    ),
+                  ),
+                ]),
+                const SizedBox(height: 5),
                 const Text('স্টোরি দিন', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11)),
               ]),
             ),
           ),
-          for (final uid in users)
+          for (var gi = 0; gi < users.length; gi++)
             Builder(builder: (_) {
-              final list = byUser[uid]!.reversed.toList(); // oldest first, so they play in order
+              final uid = users[gi];
               final latest = byUser[uid]!.first;
-              final allSeen = list.every((s) => _seen.contains(s['_id']));
+              final all = seenAll(uid);
               return GestureDetector(
-                onTap: () => _open(list),
+                onTap: () async {
+                  await Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => _StoryViewer(groups: groups, start: gi, me: _me)));
+                  await _load(force: true);
+                },
                 child: SizedBox(
-                  width: 72,
+                  width: 74,
                   child: Column(children: [
                     Container(
-                      width: 58,
-                      height: 58,
+                      width: 62,
+                      height: 62,
                       padding: const EdgeInsets.all(2.5),
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border: Border.all(color: allSeen ? cs.outlineVariant : cs.primary, width: 2.5),
+                        gradient: all ? null : const LinearGradient(colors: [Color(0xFFF59E0B), Color(0xFFEF4444), Color(0xFFD946EF)], begin: Alignment.topRight, end: Alignment.bottomLeft),
+                        border: all ? Border.all(color: cs.outlineVariant, width: 2) : null,
                       ),
-                      child: ClipOval(child: SizedBox(width: 53, height: 53, child: _thumb(latest, cs))),
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(color: cs.surface, shape: BoxShape.circle),
+                        child: ClipOval(child: SizedBox(width: 52, height: 52, child: _thumb(latest))),
+                      ),
                     ),
                     const SizedBox(height: 4),
-                    Text(uid == _me ? 'আপনার স্টোরি' : '${latest['name'] ?? ''}',
-                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
+                    Text(uid == _me ? 'আপনার স্টোরি' : '${latest['name'] ?? ''}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: all ? FontWeight.normal : FontWeight.w600)),
                   ]),
                 ),
               );
@@ -216,9 +235,10 @@ class _StoriesBarState extends State<StoriesBar> {
 }
 
 class _StoryViewer extends StatefulWidget {
-  final List<Map<String, dynamic>> stories;
+  final List<List<Map<String, dynamic>>> groups;
+  final int start;
   final String me;
-  const _StoryViewer({required this.stories, required this.me});
+  const _StoryViewer({required this.groups, required this.start, required this.me});
   @override
   State<_StoryViewer> createState() => _StoryViewerState();
 }
@@ -227,13 +247,18 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
   static final Map<String, Uint8List> _imgCache = {};
 
   late final AnimationController _pc = AnimationController(vsync: this);
+  final _replyCtl = TextEditingController();
+  final _replyFocus = FocusNode();
+  late int _g = widget.start;
   int _i = 0;
   int _gen = 0;
   Uint8List? _img;
   VideoPlayerController? _vc;
-  bool _loading = true, _failed = false;
+  bool _loading = true, _failed = false, _sending = false;
+  String _burst = '';
 
-  Map<String, dynamic> get _s => widget.stories[_i];
+  List<Map<String, dynamic>> get _group => widget.groups[_g];
+  Map<String, dynamic> get _s => _group[_i];
   bool get _mine => '${_s['uid']}' == widget.me;
 
   @override
@@ -242,6 +267,7 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     _pc.addStatusListener((st) {
       if (st == AnimationStatus.completed) _next();
     });
+    _replyFocus.addListener(() => _hold(_replyFocus.hasFocus));
     _show();
   }
 
@@ -249,6 +275,8 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
   void dispose() {
     _pc.dispose();
     _vc?.dispose();
+    _replyCtl.dispose();
+    _replyFocus.dispose();
     StoryAudio.stop();
     super.dispose();
   }
@@ -265,7 +293,6 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     return b;
   }
 
-  /// A video is stored in up to 3 pieces. Fetch them once, join them into a file and keep the file for next time.
   Future<File?> _fetchVideo(Map<String, dynamic> s) async {
     final id = '${s['_id']}';
     final f = File('${Directory.systemTemp.path}/story_$id.mp4');
@@ -334,7 +361,7 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
       setState(() => _loading = false);
       _pc.duration = dur;
       _pc.forward(from: 0);
-      if (music != null) StoryAudio.play(music.url);
+      if (music != null) StoryAudio.play(music.url, start: music.start);
       Analytics.track('view_story', {'kind': kind, 'music': music != null ? 1 : 0});
       _markSeen(id);
     } catch (_) {
@@ -357,32 +384,32 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
       await p.setStringList('seen_stories', seen.length > 300 ? seen.sublist(seen.length - 300) : seen);
       if (!_mine && widget.me.isNotEmpty) {
         final name = (await ProfileService.mine()).name;
-        FirebaseFirestore.instance
-            .collection('stories')
-            .doc(id)
-            .collection('views')
-            .doc(widget.me)
-            .set({'name': name, 'time': FieldValue.serverTimestamp()}).then((_) {}, onError: (_) {});
+        FirebaseFirestore.instance.collection('stories').doc(id).collection('views').doc(widget.me).set({'name': name, 'time': FieldValue.serverTimestamp()}).then((_) {}, onError: (_) {});
       }
     } catch (_) {}
   }
 
   void _next() {
-    if (_i < widget.stories.length - 1) {
+    if (_i < _group.length - 1) {
       _i++;
-      _show();
-    } else if (mounted) {
-      Navigator.pop(context);
+    } else if (_g < widget.groups.length - 1) {
+      _g++;
+      _i = 0;
+    } else {
+      if (mounted) Navigator.pop(context);
+      return;
     }
+    _show();
   }
 
   void _prev() {
     if (_i > 0) {
       _i--;
-      _show();
-    } else {
-      _show();
+    } else if (_g > 0) {
+      _g--;
+      _i = 0;
     }
+    _show();
   }
 
   void _hold(bool on) {
@@ -397,17 +424,40 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     }
   }
 
+  Future<void> _reply(String text, {bool quick = false}) async {
+    final t = text.trim();
+    if (t.isEmpty || _sending || _mine) return;
+    setState(() => _sending = true);
+    final owner = '${_s['uid']}';
+    final thumb = '${_s['thumb'] ?? ''}';
+    try {
+      final p = await ProfileService.get(owner);
+      final ok = await ChatService.sendDirect(p, t, storyThumb: thumb.isEmpty ? null : thumb);
+      if (mounted) {
+        if (ok) {
+          _replyCtl.clear();
+          _replyFocus.unfocus();
+          if (quick) {
+            setState(() => _burst = t);
+            Future.delayed(const Duration(milliseconds: 1100), () {
+              if (mounted) setState(() => _burst = '');
+            });
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('রিপ্লাই পাঠানো হয়েছে'), duration: Duration(seconds: 2)));
+          }
+          Analytics.track('story_reply', {'quick': quick ? 1 : 0});
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('পাঠানো যায়নি। ইন্টারনেট দেখুন।')));
+        }
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _sending = false);
+  }
+
   Future<void> _viewers() async {
     _hold(true);
     try {
-      final s = await FirebaseFirestore.instance
-          .collection('stories')
-          .doc('${_s['_id']}')
-          .collection('views')
-          .orderBy('time', descending: true)
-          .limit(100)
-          .get()
-          .timeout(const Duration(seconds: 10));
+      final s = await FirebaseFirestore.instance.collection('stories').doc('${_s['_id']}').collection('views').orderBy('time', descending: true).limit(100).get().timeout(const Duration(seconds: 10));
       if (!mounted) return;
       await showModalBottomSheet(
         context: context,
@@ -460,27 +510,57 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     final filter = '${s['filter'] ?? 'none'}';
     if (kind == 'text') {
       final g = (s['bg'] as List?)?.map((e) => (e as num).toInt()).toList() ?? kStoryGradients[0];
-      return Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(g[0]), Color(g.length > 1 ? g[1] : g[0])]),
-        ),
-      );
+      return Container(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(g[0]), Color(g.length > 1 ? g[1] : g[0])])));
     }
     if (kind == 'video') {
       final c = _vc;
       if (c == null || !c.value.isInitialized) return const SizedBox();
-      return storyFiltered(
-        filter,
-        FittedBox(
-          fit: BoxFit.cover,
-          clipBehavior: Clip.hardEdge,
-          child: SizedBox(width: c.value.size.width, height: c.value.size.height, child: VideoPlayer(c)),
-        ),
-      );
+      return storyFiltered(filter, FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: SizedBox(width: c.value.size.width, height: c.value.size.height, child: VideoPlayer(c))));
     }
     final b = _img;
     if (b == null) return const SizedBox();
     return storyFiltered(filter, Image.memory(b, fit: BoxFit.cover, gaplessPlayback: true));
+  }
+
+  Widget _replyBar() {
+    const quick = ['❤️', '🔥', '😂', '😮', '👏', '😢'];
+    return Container(
+      color: Colors.black,
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+      child: SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            for (final e in quick) GestureDetector(onTap: () => _reply(e, quick: true), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2), child: Text(e, style: const TextStyle(fontSize: 26)))),
+          ]),
+          const SizedBox(height: 6),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _replyCtl,
+                focusNode: _replyFocus,
+                style: const TextStyle(color: Colors.white),
+                textInputAction: TextInputAction.send,
+                onSubmitted: (v) => _reply(v),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: '${_s['name'] ?? ''} কে রিপ্লাই দিন...',
+                  hintStyle: const TextStyle(color: Colors.white54),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: const BorderSide(color: Colors.white54)),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(30), borderSide: const BorderSide(color: Colors.white)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            IconButton(
+              onPressed: _sending ? null : () => _reply(_replyCtl.text),
+              icon: _sending ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.send_rounded, color: Colors.white),
+            ),
+          ]),
+        ]),
+      ),
+    );
   }
 
   @override
@@ -488,125 +568,126 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     final s = _s;
     final kind = '${s['kind'] ?? 'image'}';
     final overlays = overlaysFrom(s['overlays']);
+    final strokes = strokesFrom(s['draw']);
     final music = MusicTrack.fromMap(s['music']);
+    final hasMusicSticker = overlays.any((o) => o.kind == 'music');
     final caption = '${s['caption'] ?? ''}';
     final width = MediaQuery.of(context).size.width;
     return Scaffold(
       backgroundColor: Colors.black,
       body: SafeArea(
-        child: Stack(children: [
-          Center(
-            child: AspectRatio(
-              aspectRatio: 9 / 16,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: LayoutBuilder(builder: (_, box) {
-                  final w = box.maxWidth, h = box.maxHeight;
-                  return Stack(children: [
-                    Positioned.fill(child: _background(kind, s)),
-                    if (!_loading && !_failed)
-                      for (final o in overlays) storyPlace(o, w, h, storyOverlayContent(o, w)),
-                  ]);
-                }),
-              ),
-            ),
-          ),
-          Positioned.fill(
+        child: Column(children: [
+          Expanded(
             child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTapUp: (d) => d.localPosition.dx < width * 0.33 ? _prev() : _next(),
-              onLongPressStart: (_) => _hold(true),
-              onLongPressEnd: (_) => _hold(false),
-            ),
-          ),
-          Positioned(
-            top: 6,
-            left: 10,
-            right: 4,
-            child: Column(children: [
-              Row(children: [
-                for (var k = 0; k < widget.stories.length; k++)
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 2),
-                      child: k == _i
-                          ? AnimatedBuilder(
-                              animation: _pc,
-                              builder: (_, __) => ClipRRect(
-                                borderRadius: BorderRadius.circular(2),
-                                child: LinearProgressIndicator(
-                                    value: _pc.value, minHeight: 3, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation(Colors.white)),
-                              ),
-                            )
-                          : ClipRRect(
-                              borderRadius: BorderRadius.circular(2),
-                              child: LinearProgressIndicator(
-                                  value: k < _i ? 1 : 0, minHeight: 3, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation(Colors.white)),
-                            ),
+              onVerticalDragEnd: (d) {
+                if ((d.primaryVelocity ?? 0) > 350) Navigator.pop(context);
+              },
+              child: Stack(children: [
+                Center(
+                  child: AspectRatio(
+                    aspectRatio: 9 / 16,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: LayoutBuilder(builder: (_, box) {
+                        final w = box.maxWidth, h = box.maxHeight;
+                        return Stack(children: [
+                          Positioned.fill(child: _background(kind, s)),
+                          if (!_loading && !_failed) ...[
+                            if (strokes.isNotEmpty) Positioned.fill(child: CustomPaint(painter: StoryDrawPainter(strokes))),
+                            for (final o in overlays) storyPlace(o, w, h, storyOverlayContent(o, w)),
+                          ],
+                        ]);
+                      }),
+                    ),
+                  ),
+                ),
+                Positioned.fill(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTapUp: (d) => d.localPosition.dx < width * 0.33 ? _prev() : _next(),
+                    onLongPressStart: (_) => _hold(true),
+                    onLongPressEnd: (_) => _hold(false),
+                  ),
+                ),
+                Positioned(
+                  top: 6,
+                  left: 10,
+                  right: 4,
+                  child: Column(children: [
+                    Row(children: [
+                      for (var k = 0; k < _group.length; k++)
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            child: k == _i
+                                ? AnimatedBuilder(
+                                    animation: _pc,
+                                    builder: (_, __) => ClipRRect(borderRadius: BorderRadius.circular(2), child: LinearProgressIndicator(value: _pc.value, minHeight: 3, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation(Colors.white))),
+                                  )
+                                : ClipRRect(borderRadius: BorderRadius.circular(2), child: LinearProgressIndicator(value: k < _i ? 1 : 0, minHeight: 3, backgroundColor: Colors.white30, valueColor: const AlwaysStoppedAnimation(Colors.white))),
+                          ),
+                        ),
+                    ]),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      UserAvatar(uid: '${s['uid']}', size: 34),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text('${s['name'] ?? ''}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                          Text(_ago(s['createdAt']), style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                        ]),
+                      ),
+                      if (_mine) IconButton(icon: const Icon(Icons.delete_outline, color: Colors.white), onPressed: _delete),
+                      IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
+                    ]),
+                  ]),
+                ),
+                if (caption.isNotEmpty)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 20,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
+                      child: Text(caption, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 15)),
+                    ),
+                  ),
+                if (music != null && !hasMusicSticker)
+                  Positioned(
+                    left: 14,
+                    bottom: 14,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(10, 6, 12, 6),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(24)),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.music_note, color: Colors.white, size: 18),
+                        const SizedBox(width: 6),
+                        ConstrainedBox(constraints: const BoxConstraints(maxWidth: 220), child: Text('${music.title} · ${music.artist}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 12))),
+                      ]),
+                    ),
+                  ),
+                if (_mine)
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: TextButton.icon(onPressed: _viewers, icon: const Icon(Icons.visibility_outlined, color: Colors.white), label: const Text('কে দেখেছে', style: TextStyle(color: Colors.white))),
+                  ),
+                if (_burst.isNotEmpty)
+                  Center(
+                    child: TweenAnimationBuilder<double>(
+                      key: ValueKey(_burst),
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: const Duration(milliseconds: 900),
+                      builder: (_, v, child) => Opacity(opacity: (1 - v).clamp(0.0, 1.0).toDouble(), child: Transform.translate(offset: Offset(0, -120 * v), child: Transform.scale(scale: 1 + v, child: child))),
+                      child: Text(_burst, style: const TextStyle(fontSize: 70)),
                     ),
                   ),
               ]),
-              const SizedBox(height: 8),
-              Row(children: [
-                UserAvatar(uid: '${s['uid']}', size: 34),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${s['name'] ?? ''}', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                    Text(_ago(s['createdAt']), style: const TextStyle(color: Colors.white70, fontSize: 11)),
-                  ]),
-                ),
-                if (_mine) IconButton(icon: const Icon(Icons.delete_outline, color: Colors.white), onPressed: _delete),
-                IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
-              ]),
-            ]),
+            ),
           ),
-          if (caption.isNotEmpty)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 74,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
-                child: Text(caption, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 15)),
-              ),
-            ),
-          if (music != null)
-            Positioned(
-              left: 14,
-              right: 14,
-              bottom: 16,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(6, 5, 12, 5),
-                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(24)),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: music.art.isEmpty
-                          ? const Icon(Icons.music_note, color: Colors.white, size: 24)
-                          : Image.network(music.art, width: 28, height: 28, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.music_note, color: Colors.white, size: 24)),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text('${music.title} · ${music.artist}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 12)),
-                    ),
-                  ]),
-                ),
-              ),
-            ),
-          if (_mine)
-            Positioned(
-              right: 10,
-              bottom: 10,
-              child: TextButton.icon(
-                onPressed: _viewers,
-                icon: const Icon(Icons.visibility_outlined, color: Colors.white),
-                label: const Text('কে দেখেছে', style: TextStyle(color: Colors.white)),
-              ),
-            ),
+          if (!_mine) _replyBar(),
         ]),
       ),
     );

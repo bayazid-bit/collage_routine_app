@@ -8,6 +8,7 @@ import 'chat.dart';
 import 'features.dart';
 import 'links.dart';
 import 'notes_page.dart';
+import 'suggestions_page.dart';
 import 'profiles.dart';
 
 void _fire(Future f) => f.then((_) {}, onError: (_) {});
@@ -238,6 +239,19 @@ class _NotificationsPageState extends State<NotificationsPage> {
     if (mounted) setState(() => _loading = false);
   }
 
+  Future<void> _openSuggestion(String id) async {
+    try {
+      final s = await FirebaseFirestore.instance.collection('exam_suggestions').doc(id).get();
+      if (!mounted) return;
+      if (!s.exists) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('সাজেশনটি আর নেই।')));
+        return;
+      }
+      final note = <String, dynamic>{...s.data()!, '_id': s.id};
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => SuggestionViewer(note: note)));
+    } catch (_) {}
+  }
+
   Future<void> _openNote(String id) async {
     try {
       final s = await FirebaseFirestore.instance.collection('class_notes').doc(id).get();
@@ -310,6 +324,11 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           title = '${n['text'] ?? ''}';
                           sub = null;
                           onTap = () {
+                            final sid = '${n['sugId'] ?? ''}';
+                            if (sid.isNotEmpty) {
+                              _openSuggestion(sid);
+                              return;
+                            }
                             final nid = '${n['noteId'] ?? ''}';
                             if (nid.isNotEmpty) {
                               _openNote(nid);

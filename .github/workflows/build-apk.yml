@@ -54,6 +54,25 @@ jobs:
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
       - run: flutter build apk --release
 
+      # Gradle may sign with a throwaway key. Re-sign the finished APK with YOUR stable key, so the
+      # fingerprint never changes (Google login, Firebase and in-place updates all depend on it).
+      - name: Re-sign with your stable key
+        env:
+          DEBUG_KS: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          if [ -z "$DEBUG_KS" ]; then
+            echo "::warning::DEBUG_KEYSTORE_BASE64 is not set. The APK keeps a throwaway signature."
+            exit 0
+          fi
+          echo "$DEBUG_KS" | base64 -d > /tmp/stable.keystore
+          ALIAS=$(keytool -list -keystore /tmp/stable.keystore -storepass android 2>/dev/null | grep PrivateKeyEntry | head -1 | cut -d, -f1)
+          ALIAS=${ALIAS:-androiddebugkey}
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$APKSIGNER" sign --ks /tmp/stable.keystore --ks-pass pass:android --key-pass pass:android --ks-key-alias "$ALIAS" "$APK"
+          rm -f /tmp/stable.keystore
+          echo "re-signed with key alias: $ALIAS"
+
       - name: Signer fingerprint and checksum
         run: |
           APK=build/app/outputs/flutter-apk/app-release.apk

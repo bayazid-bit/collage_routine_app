@@ -148,6 +148,32 @@ List<StoryOverlay> overlaysFrom(dynamic raw) {
 /// The look of one overlay (text with its style, or a big emoji). [w] is the canvas width, used to scale the size.
 Widget storyOverlayContent(StoryOverlay o, double w) {
   final unit = w / 360;
+  if (o.kind == 'music') {
+    // text = song title, font = artist, style = cover picture link (a draggable "music sticker")
+    final sc = o.scale * unit;
+    return Container(
+      padding: EdgeInsets.fromLTRB(7 * sc, 7 * sc, 16 * sc, 7 * sc),
+      decoration: BoxDecoration(color: Colors.white.withValues(alpha: .94), borderRadius: BorderRadius.circular(40 * sc), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 8)]),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(8 * sc),
+          child: o.style.isEmpty
+              ? Container(width: 40 * sc, height: 40 * sc, color: const Color(0xFFE5E7EB), child: Icon(Icons.music_note, size: 22 * sc))
+              : Image.network(o.style, width: 40 * sc, height: 40 * sc, fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(width: 40 * sc, height: 40 * sc, color: const Color(0xFFE5E7EB), child: Icon(Icons.music_note, size: 22 * sc))),
+        ),
+        SizedBox(width: 9 * sc),
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 150 * sc),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(o.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5 * sc, fontWeight: FontWeight.w700, color: Colors.black87)),
+            Text(o.font, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11 * sc, color: Colors.black54)),
+          ]),
+        ),
+        SizedBox(width: 6 * sc),
+        Icon(Icons.graphic_eq_rounded, size: 18 * sc, color: const Color(0xFF6366F1)),
+      ]),
+    );
+  }
   if (o.kind == 'emoji') {
     return Text(o.text, style: TextStyle(fontSize: 64 * o.scale * unit));
   }
@@ -227,4 +253,64 @@ Uint8List prepStoryThumb(Uint8List bytes) {
   final decoded = img.decodeImage(bytes);
   if (decoded == null) return Uint8List(0);
   return Uint8List.fromList(img.encodeJpg(_fitSide(img.bakeOrientation(decoded), 200), quality: 60));
+}
+
+/// A freehand line drawn on a story. Points are fractions of the canvas (x, y, x, y, ...).
+class StoryStroke {
+  int color;
+  double width;
+  final List<double> pts;
+  StoryStroke(this.color, this.width, [List<double>? p]) : pts = p ?? [];
+
+  Map<String, dynamic> toMap() => {
+        'c': color,
+        'w': double.parse(width.toStringAsFixed(2)),
+        'p': pts.map((e) => double.parse(e.toStringAsFixed(4))).toList(),
+      };
+
+  static StoryStroke fromMap(Map m) => StoryStroke(
+        ((m['c'] as num?) ?? 0xFFFFFFFF).toInt(),
+        ((m['w'] as num?) ?? 4).toDouble(),
+        ((m['p'] as List?) ?? const []).map((e) => (e as num).toDouble()).toList(),
+      );
+}
+
+List<StoryStroke> strokesFrom(dynamic raw) {
+  final out = <StoryStroke>[];
+  if (raw is List) {
+    for (final e in raw) {
+      if (e is Map) out.add(StoryStroke.fromMap(e));
+    }
+  }
+  return out;
+}
+
+class StoryDrawPainter extends CustomPainter {
+  final List<StoryStroke> strokes;
+  const StoryDrawPainter(this.strokes);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    for (final s in strokes) {
+      final w = s.width * size.width / 360;
+      final paint = Paint()
+        ..color = Color(s.color)
+        ..strokeWidth = w
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..style = PaintingStyle.stroke;
+      if (s.pts.length < 4) {
+        if (s.pts.length >= 2) canvas.drawCircle(Offset(s.pts[0] * size.width, s.pts[1] * size.height), w / 2, paint..style = PaintingStyle.fill);
+        continue;
+      }
+      final path = Path()..moveTo(s.pts[0] * size.width, s.pts[1] * size.height);
+      for (var i = 2; i + 1 < s.pts.length; i += 2) {
+        path.lineTo(s.pts[i] * size.width, s.pts[i + 1] * size.height);
+      }
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant StoryDrawPainter old) => true;
 }
