@@ -6,6 +6,9 @@ import 'package:image/image.dart' as img;
 /// Shared pieces of the story editor and the story viewer, so both draw a story the same way.
 
 /// Font families that exist on every Android phone (no download needed). Shown as friendly names.
+/// Longest story (seconds).
+const kStoryMaxSeconds = 60;
+
 const kStoryFonts = <String, String>{
   'সাধারণ': 'sans-serif',
   'মোটা': 'sans-serif-black',
@@ -92,11 +95,13 @@ Widget storyFiltered(String name, Widget child) {
 /// One piece of text or one emoji placed on a story. Position is a fraction of the canvas (0..1) so it looks the
 /// same on every phone.
 class StoryOverlay {
-  String kind; // text | emoji
+  String kind; // text | emoji | music
   String text;
   double x, y, scale, rot;
   String font, style;
   int color;
+  /// Visible from second [a] until second [b] of the story (b < 0 means until the end). Edited on the timeline.
+  double a, b;
 
   StoryOverlay({
     this.kind = 'text',
@@ -108,7 +113,13 @@ class StoryOverlay {
     this.font = 'sans-serif',
     this.style = 'plain',
     this.color = 0xFFFFFFFF,
+    this.a = 0,
+    this.b = -1,
   });
+
+  StoryOverlay copy() => StoryOverlay(kind: kind, text: text, x: x, y: y, scale: scale, rot: rot, font: font, style: style, color: color, a: a, b: b);
+
+  bool visibleAt(double t) => t >= a - 0.01 && (b < 0 || t <= b + 0.01);
 
   Map<String, dynamic> toMap() => {
         'k': kind,
@@ -120,6 +131,8 @@ class StoryOverlay {
         'f': font,
         'st': style,
         'c': color,
+        if (a > 0.01) 'a': double.parse(a.toStringAsFixed(2)),
+        if (b >= 0) 'b': double.parse(b.toStringAsFixed(2)),
       };
 
   static StoryOverlay fromMap(Map m) => StoryOverlay(
@@ -132,6 +145,8 @@ class StoryOverlay {
         font: '${m['f'] ?? 'sans-serif'}',
         style: '${m['st'] ?? 'plain'}',
         color: ((m['c'] as num?) ?? 0xFFFFFFFF).toInt(),
+        a: ((m['a'] as num?) ?? 0).toDouble(),
+        b: ((m['b'] as num?) ?? -1).toDouble(),
       );
 }
 
@@ -313,4 +328,14 @@ class StoryDrawPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant StoryDrawPainter old) => true;
+}
+
+/// Background job for hosted story pictures: high quality (no Firestore size limit), a fallback that fits Firestore, and a preview.
+Map<String, Uint8List> prepStoryImageHosted(Uint8List bytes) {
+  final decoded = img.decodeImage(bytes);
+  if (decoded == null) throw const FormatException('bad image');
+  final src = img.bakeOrientation(decoded);
+  final hd = Uint8List.fromList(img.encodeJpg(_fitSide(src, 1600), quality: 85));
+  final small = prepStoryImage(bytes);
+  return {'hd': hd, 'small': small['full']!, 'thumb': small['thumb']!};
 }

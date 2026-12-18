@@ -18,6 +18,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'features.dart';
 import 'notifications.dart';
 import 'profiles.dart';
+import 'file_host.dart';
+import 'chat_media.dart' show fileSizeText;
 import 'services.dart';
 import 'stories.dart';
 
@@ -128,7 +130,7 @@ class _NotesPageState extends State<NotesPage> {
           ListTile(
               leading: const Icon(Icons.picture_as_pdf_outlined),
               title: const Text('PDF নোট'),
-              subtitle: const Text('সর্বোচ্চ ৬০০ KB'),
+              subtitle: const Text('সর্বোচ্চ ১০০ MB'),
               onTap: () => Navigator.pop(ctx, 'pdf')),
         ]),
       ),
@@ -672,7 +674,7 @@ class _PostSheetState extends State<_PostSheet> {
   }
 }
 
-/// Bottom sheet to post a PDF. Stored inside Firestore like the pictures, so the limit is ~600 KB.
+/// Bottom sheet to post a PDF. Big PDFs (up to 100 MB) go to the file host; only a link is saved in Firestore.
 class _PdfPostSheet extends StatefulWidget {
   final String group;
   const _PdfPostSheet({required this.group});
@@ -681,13 +683,15 @@ class _PdfPostSheet extends StatefulWidget {
 }
 
 class _PdfPostSheetState extends State<_PdfPostSheet> {
-  static const _maxBytes = 600 * 1024;
   final _title = TextEditingController();
   DateTime _date = DateTime.now();
+  File? _file;
   Uint8List? _bytes;
+  int _size = 0;
   String _name = '';
   bool _busy = false;
   String _msg = '';
+  double? _prog;
 
   @override
   void dispose() {
@@ -701,14 +705,19 @@ class _PdfPostSheetState extends State<_PdfPostSheet> {
       final List list = r == null ? [] : (r as List);
       if (list.isEmpty) return;
       final PlatformFile f = list.first as PlatformFile;
-      final Uint8List bytes = await f.readAsBytes();
       if (!mounted) return;
-      if (bytes.length > _maxBytes) {
-        setState(() => _msg = 'PDF ফাইল ৬০০ KB এর বেশি বড়। ছোট (compress) করে আবার দিন।');
+      if (f.size > kMaxHostedBytes) {
+        setState(() => _msg = 'PDF ফাইল ১০০ MB এর বেশি বড়।');
         return;
       }
+      final String? path = f.path;
+      Uint8List? bytes;
+      if (path == null) bytes = await f.readAsBytes();
+      if (!mounted) return;
       setState(() {
+        _file = path == null ? null : File(path);
         _bytes = bytes;
+        _size = f.size;
         _name = f.name;
         _msg = '';
       });
@@ -719,27 +728,44 @@ class _PdfPostSheetState extends State<_PdfPostSheet> {
 
   Future<void> _pickDate() async {
     final now = DateTime.now();
-    final d = await showDatePicker(
-      context: context,
-      initialDate: _date,
-      firstDate: now.subtract(const Duration(days: 60)),
-      lastDate: now.add(const Duration(days: 1)),
-    );
+    final d = await showDatePicker(context: context, initialDate: _date, firstDate: now.subtract(const Duration(days: 60)), lastDate: now.add(const Duration(days: 1)));
     if (d != null) setState(() => _date = d);
+  }
+
+  void _onProg(double p) {
+    if (mounted) setState(() => _prog = p.clamp(0.0, 1.0).toDouble());
   }
 
   Future<void> _post() async {
     final u = FirebaseAuth.instance.currentUser;
-    final bytes = _bytes;
-    if (u == null || bytes == null) return;
+    if (u == null || (_file == null && _bytes == null)) return;
     setState(() {
       _busy = true;
       _msg = 'আপলোড হচ্ছে...';
+      _prog = null;
     });
     final db = FirebaseFirestore.instance;
     final myName = (await ProfileService.mine()).name;
-    var queued = false;
     try {
+      final String? url = _file != null ? await FileHost.uploadFile(_file!, name: _name, onProgress: _onProg) : await FileHost.uploadBytes(_bytes!, _name, onProgress: _onProg);
+      Uint8List? inline;
+      if (url == null) {
+        // the host could not be reached: a small PDF can still be saved in Firestore
+        if (_bytes != null && _bytes!.length <= 600 * 1024) {
+          inline = _bytes;
+        } else if (_file != null && _size <= 600 * 1024) {
+          inline = await _file!.readAsBytes();
+        }
+        if (inline == null) {
+          if (mounted) {
+            setState(() {
+              _busy = false;
+              _msg = 'আপলোড হয়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।';
+            });
+          }
+          return;
+        }
+      }
       final ref = db.collection('class_notes').doc();
       final title = _title.text.trim();
       final b = db.batch();
@@ -749,23 +775,21 @@ class _PdfPostSheetState extends State<_PdfPostSheet> {
         'title': title.isEmpty ? _name : title,
         'type': 'pdf',
         'fileName': _name,
-        'fileSize': bytes.length,
+        'fileSize': _size,
         'thumb': '', // the security rules require this field on every note
+        if (url != null) 'url': url,
         'createdAt': FieldValue.serverTimestamp(),
         'uid': u.uid,
         'by': myName,
         'likes': 0,
         'views': 0,
       });
-      b.set(db.collection('class_note_images').doc(ref.id),
-          {'data': 'data:application/pdf;base64,${base64Encode(bytes)}'});
-      try {
-        await b.commit().timeout(const Duration(seconds: 30));
-      } on TimeoutException {
-        queued = true; // saved on the phone, uploads when the connection is good
+      if (inline != null) {
+        b.set(db.collection('class_note_images').doc(ref.id), {'data': 'data:application/pdf;base64,${base64Encode(inline)}'});
       }
+      await b.commit().timeout(const Duration(seconds: 30));
       Analytics.track('post_note', {'pictures': 0, 'pdf': 1});
-      if (mounted) Navigator.pop(context, queued ? 'queued' : 'ok');
+      if (mounted) Navigator.pop(context, 'ok');
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -779,6 +803,7 @@ class _PdfPostSheetState extends State<_PdfPostSheet> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final has = _file != null || _bytes != null;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       child: Column(
@@ -787,38 +812,25 @@ class _PdfPostSheetState extends State<_PdfPostSheet> {
         children: [
           const Text('PDF নোট পোস্ট করুন', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           const SizedBox(height: 4),
-          Text('${kGroups[widget.group]} এর সবাই এই PDF দেখতে ও সেভ করতে পারবে। সর্বোচ্চ ৬০০ KB।',
-              style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
+          Text('${kGroups[widget.group]} এর সবাই এই PDF দেখতে ও সেভ করতে পারবে। সর্বোচ্চ ১০০ MB।', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
           const SizedBox(height: 14),
-          TextField(
-            controller: _title,
-            decoration: const InputDecoration(labelText: 'বিষয় / শিরোনাম', border: OutlineInputBorder()),
-          ),
+          TextField(controller: _title, decoration: const InputDecoration(labelText: 'বিষয় / শিরোনাম', border: OutlineInputBorder())),
           const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _pickDate,
-            icon: const Icon(Icons.event),
-            label: Text('তারিখ: ${dmy(ymd(_date))}'),
-          ),
+          OutlinedButton.icon(onPressed: _busy ? null : _pickDate, icon: const Icon(Icons.event), label: Text('তারিখ: ${dmy(ymd(_date))}')),
           const SizedBox(height: 10),
           OutlinedButton.icon(
             onPressed: _busy ? null : _pick,
             icon: const Icon(Icons.picture_as_pdf_outlined),
-            label: Text(_bytes == null ? 'PDF ফাইল বাছাই করুন' : '$_name (${(_bytes!.length / 1024).round()} KB)'),
+            label: Text(!has ? 'PDF ফাইল বাছাই করুন' : '$_name (${fileSizeText(_size)})'),
           ),
-          if (_msg.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Text(_msg, style: TextStyle(color: _busy ? cs.primary : cs.error)),
-            ),
+          if (_busy) Padding(padding: const EdgeInsets.only(top: 12), child: LinearProgressIndicator(value: _prog)),
+          if (_msg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_msg, style: TextStyle(color: _busy ? cs.primary : cs.error))),
           const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
-              onPressed: _busy || _bytes == null ? null : _post,
-              icon: _busy
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.cloud_upload_outlined),
+              onPressed: _busy || !has ? null : _post,
+              icon: _busy ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.cloud_upload_outlined),
               label: const Text('পোস্ট করুন'),
             ),
           ),
@@ -838,11 +850,9 @@ class NoteViewer extends StatefulWidget {
 
 class _NoteViewerState extends State<NoteViewer> {
   late final String _id = '${widget.note['_id']}';
-  late final Future<Uint8List?> _img = FirebaseFirestore.instance
-      .collection('class_note_images')
-      .doc(_id)
-      .get()
-      .then((s) => _decode(s.data()?['data']));
+  late final Future<Uint8List?> _img = isHostedUrl('${widget.note['url'] ?? ''}')
+      ? Future<Uint8List?>.value(Uint8List(0))
+      : FirebaseFirestore.instance.collection('class_note_images').doc(_id).get().then((s) => _decode(s.data()?['data']));
   Uint8List? _bytes;
   bool? _liked;
   static int _count(dynamic v) => v is num ? v.toInt() : 0;
@@ -1006,6 +1016,18 @@ class _NoteViewerState extends State<NoteViewer> {
   /// PDFs are opened through the phone's share sheet: pick "PDF viewer", "Drive" or "Files" to read or save it.
   Future<void> _openPdf(Uint8List b) async {
     try {
+      final hosted = '${widget.note['url'] ?? ''}';
+      if (isHostedUrl(hosted)) {
+        _say('PDF নামানো হচ্ছে...');
+        final f = await FileHost.download(hosted);
+        if (f == null) {
+          _say('PDF লোড করা যায়নি।');
+          return;
+        }
+        Analytics.track('download_note');
+        await SharePlus.instance.share(ShareParams(files: [XFile(f.path, mimeType: 'application/pdf', name: '${widget.note['fileName'] ?? 'note.pdf'}')], subject: '${widget.note['title'] ?? 'PDF'}'));
+        return;
+      }
       final raw = '${widget.note['fileName'] ?? widget.note['title'] ?? 'note'}';
       final safe = raw.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
       final name = safe.toLowerCase().endsWith('.pdf') ? safe : '$safe.pdf';
@@ -1031,7 +1053,7 @@ class _NoteViewerState extends State<NoteViewer> {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
             const SizedBox(height: 4),
-            Text('${(b.length / 1024).round()} KB', style: const TextStyle(color: Colors.white70)),
+            Text(fileSizeText(((widget.note['fileSize'] as num?) ?? b.length).toInt()), style: const TextStyle(color: Colors.white70)),
             const SizedBox(height: 20),
             FilledButton.icon(
               onPressed: () => _openPdf(b),

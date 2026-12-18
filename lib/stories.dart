@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'analytics.dart';
 import 'chat.dart';
+import 'file_host.dart';
 import 'music.dart';
 import 'profiles.dart';
 import 'story_editor.dart';
@@ -97,10 +98,15 @@ class _StoriesBarState extends State<StoriesBar> {
           ListTile(leading: const Icon(Icons.videocam_outlined), title: const Text('ভিডিও রেকর্ড করুন'), onTap: () => Navigator.pop(ctx, 'vcam')),
           ListTile(leading: const Icon(Icons.video_library_outlined), title: const Text('গ্যালারি থেকে ভিডিও'), onTap: () => Navigator.pop(ctx, 'vgal')),
           ListTile(leading: const Icon(Icons.text_fields_rounded), title: const Text('শুধু লেখা (রঙিন ব্যাকগ্রাউন্ড)'), onTap: () => Navigator.pop(ctx, 'text')),
+          ListTile(leading: const Icon(Icons.history), title: const Text('আমার স্টোরি আর্কাইভ'), onTap: () => Navigator.pop(ctx, 'archive')),
         ]),
       ),
     );
     if (c == null || !mounted) return;
+    if (c == 'archive') {
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StoryArchivePage()));
+      return;
+    }
     Widget? page;
     try {
       final picker = ImagePicker();
@@ -168,6 +174,7 @@ class _StoriesBarState extends State<StoriesBar> {
         children: [
           GestureDetector(
             onTap: _add,
+            onLongPress: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StoryArchivePage())),
             child: SizedBox(
               width: 74,
               child: Column(children: [
@@ -253,6 +260,9 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
   int _i = 0;
   int _gen = 0;
   Uint8List? _img;
+  String? _netUrl;
+  double _curDur = 7;
+  bool _muted = false;
   VideoPlayerController? _vc;
   bool _loading = true, _failed = false, _sending = false;
   String _burst = '';
@@ -268,7 +278,10 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
       if (st == AnimationStatus.completed) _next();
     });
     _replyFocus.addListener(() => _hold(_replyFocus.hasFocus));
-    _show();
+    SharedPreferences.getInstance().then((p) {
+      _muted = p.getBool('story_muted') ?? false; // sound is ON unless the viewer chose to mute
+      if (mounted) _show();
+    });
   }
 
   @override
@@ -322,6 +335,7 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     if (mounted) {
       setState(() {
         _img = null;
+        _netUrl = null;
         _loading = true;
         _failed = false;
       });
@@ -332,36 +346,52 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     final id = '${s['_id']}';
     final music = MusicTrack.fromMap(s['music']);
     try {
-      var dur = const Duration(seconds: 7);
+      final url = '${s['url'] ?? ''}';
+      final hosted = isHostedUrl(url);
+      final vol = ((s['vol'] as num?) ?? (music != null ? 0 : 1)).toDouble();
+      final mvol = ((s['mvol'] as num?) ?? 1).toDouble();
+      var dur = Duration(seconds: ((s['dur'] as num?) ?? 7).toInt().clamp(3, 60).toInt());
       if (kind == 'image') {
-        final b = await _fetchImage(id);
-        if (gen != _gen) return;
-        if (b == null) throw Exception('no image');
-        _img = b;
+        if (hosted) {
+          _netUrl = url;
+          if (mounted) await precacheImage(NetworkImage(url), context);
+          if (gen != _gen) return;
+        } else {
+          final b = await _fetchImage(id);
+          if (gen != _gen) return;
+          if (b == null) throw Exception('no image');
+          _img = b;
+        }
       } else if (kind == 'video') {
-        final f = await _fetchVideo(s);
-        if (gen != _gen) return;
-        if (f == null) throw Exception('no video');
-        final c = VideoPlayerController.file(f);
+        VideoPlayerController c;
+        if (hosted) {
+          c = VideoPlayerController.networkUrl(Uri.parse(url));
+        } else {
+          final f = await _fetchVideo(s);
+          if (gen != _gen) return;
+          if (f == null) throw Exception('no video');
+          c = VideoPlayerController.file(f);
+        }
         await c.initialize();
         if (gen != _gen) {
           c.dispose();
           return;
         }
         await c.setLooping(false);
-        await c.setVolume(music != null ? 0 : 1);
+        await c.setVolume(_muted ? 0.0 : vol);
         _vc = c;
         final ms = c.value.duration.inMilliseconds;
-        dur = Duration(milliseconds: ms.clamp(2000, 10000).toInt());
+        dur = Duration(milliseconds: ms.clamp(2000, 61000).toInt());
         await c.play();
       } else {
-        dur = const Duration(seconds: 6);
+        dur = Duration(seconds: ((s['dur'] as num?) ?? 6).toInt().clamp(3, 60).toInt());
       }
       if (gen != _gen || !mounted) return;
       setState(() => _loading = false);
       _pc.duration = dur;
       _pc.forward(from: 0);
-      if (music != null) StoryAudio.play(music.url, start: music.start);
+      _curDur = dur.inMilliseconds / 1000.0;
+      if (music != null) StoryAudio.play(music.url, start: music.start, volume: _muted ? 0.0 : mvol);
       Analytics.track('view_story', {'kind': kind, 'music': music != null ? 1 : 0});
       _markSeen(id);
     } catch (_) {
@@ -454,6 +484,18 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     if (mounted) setState(() => _sending = false);
   }
 
+  Future<void> _toggleMute() async {
+    setState(() => _muted = !_muted);
+    final s = _s;
+    final music = MusicTrack.fromMap(s['music']);
+    final vol = ((s['vol'] as num?) ?? (music != null ? 0 : 1)).toDouble();
+    final mvol = ((s['mvol'] as num?) ?? 1).toDouble();
+    _vc?.setVolume(_muted ? 0.0 : vol);
+    StoryAudio.setVolume(_muted ? 0.0 : mvol);
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('story_muted', _muted);
+  }
+
   Future<void> _viewers() async {
     _hold(true);
     try {
@@ -488,6 +530,8 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
       ),
     );
     if (ok == true) {
+      final hostedUrl = '${_s['url'] ?? ''}';
+      if (hostedUrl.isNotEmpty) FileHost.delete(hostedUrl); // only works when a Catbox userhash is set
       final db = FirebaseFirestore.instance;
       final b = db.batch();
       b.delete(db.collection('stories').doc(id));
@@ -504,7 +548,7 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
     }
   }
 
-  Widget _background(String kind, Map<String, dynamic> s) {
+  Widget _background(String kind, Map<String, dynamic> s, double w, double h) {
     if (_loading) return const Center(child: CircularProgressIndicator(color: Colors.white));
     if (_failed) return const Center(child: Text('লোড করা যায়নি।', style: TextStyle(color: Colors.white70)));
     final filter = '${s['filter'] ?? 'none'}';
@@ -512,14 +556,24 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
       final g = (s['bg'] as List?)?.map((e) => (e as num).toInt()).toList() ?? kStoryGradients[0];
       return Container(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(g[0]), Color(g.length > 1 ? g[1] : g[0])])));
     }
+    final fit = '${s['fit']}' == 'contain' ? BoxFit.contain : BoxFit.cover;
+    final bgS = ((s['bgS'] as num?) ?? 1).toDouble(), bgX = ((s['bgX'] as num?) ?? 0).toDouble(), bgY = ((s['bgY'] as num?) ?? 0).toDouble();
+    Widget m;
     if (kind == 'video') {
       final c = _vc;
       if (c == null || !c.value.isInitialized) return const SizedBox();
-      return storyFiltered(filter, FittedBox(fit: BoxFit.cover, clipBehavior: Clip.hardEdge, child: SizedBox(width: c.value.size.width, height: c.value.size.height, child: VideoPlayer(c))));
+      m = FittedBox(fit: fit, clipBehavior: Clip.hardEdge, child: SizedBox(width: c.value.size.width, height: c.value.size.height, child: VideoPlayer(c)));
+    } else if (_netUrl != null) {
+      m = Image.network(_netUrl!, fit: fit, width: w, height: h, gaplessPlayback: true, errorBuilder: (_, __, ___) => const Center(child: Icon(Icons.broken_image, color: Colors.white54, size: 50)));
+    } else {
+      final b = _img;
+      if (b == null) return const SizedBox();
+      m = Image.memory(b, fit: fit, width: w, height: h, gaplessPlayback: true);
     }
-    final b = _img;
-    if (b == null) return const SizedBox();
-    return storyFiltered(filter, Image.memory(b, fit: BoxFit.cover, gaplessPlayback: true));
+    return Container(
+      color: Colors.black,
+      child: Transform(alignment: Alignment.center, transform: Matrix4.identity()..translate(bgX * w, bgY * h)..scale(bgS), child: storyFiltered(filter, m)),
+    );
   }
 
   Widget _replyBar() {
@@ -591,10 +645,18 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
                       child: LayoutBuilder(builder: (_, box) {
                         final w = box.maxWidth, h = box.maxHeight;
                         return Stack(children: [
-                          Positioned.fill(child: _background(kind, s)),
+                          Positioned.fill(child: _background(kind, s, w, h)),
                           if (!_loading && !_failed) ...[
                             if (strokes.isNotEmpty) Positioned.fill(child: CustomPaint(painter: StoryDrawPainter(strokes))),
-                            for (final o in overlays) storyPlace(o, w, h, storyOverlayContent(o, w)),
+                            Positioned.fill(
+                              child: AnimatedBuilder(
+                                animation: _pc,
+                                builder: (_, __) {
+                                  final t = _pc.value * _curDur; // items show only inside their timeline window
+                                  return Stack(children: [for (final o in overlays) if (o.visibleAt(t)) storyPlace(o, w, h, storyOverlayContent(o, w))]);
+                                },
+                              ),
+                            ),
                           ],
                         ]);
                       }),
@@ -638,6 +700,7 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
                           Text(_ago(s['createdAt']), style: const TextStyle(color: Colors.white70, fontSize: 11)),
                         ]),
                       ),
+                      if (kind == 'video' || music != null) IconButton(tooltip: _muted ? 'সাউন্ড চালু করুন' : 'মিউট করুন', icon: Icon(_muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: Colors.white), onPressed: _toggleMute),
                       if (_mine) IconButton(icon: const Icon(Icons.delete_outline, color: Colors.white), onPressed: _delete),
                       IconButton(icon: const Icon(Icons.close, color: Colors.white), onPressed: () => Navigator.pop(context)),
                     ]),
@@ -690,6 +753,85 @@ class _StoryViewerState extends State<_StoryViewer> with SingleTickerProviderSta
           if (!_mine) _replyBar(),
         ]),
       ),
+    );
+  }
+}
+
+/// Everything you ever posted. Stories leave the story bar after 24 hours but stay here, because the pictures and videos
+/// are kept on the file host.
+class StoryArchivePage extends StatefulWidget {
+  const StoryArchivePage({super.key});
+  @override
+  State<StoryArchivePage> createState() => _StoryArchivePageState();
+}
+
+class _StoryArchivePageState extends State<StoryArchivePage> {
+  List<Map<String, dynamic>> _items = [];
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final me = FirebaseAuth.instance.currentUser?.uid ?? '';
+    try {
+      final s = await FirebaseFirestore.instance.collection('stories').where('uid', isEqualTo: me).limit(150).get().timeout(const Duration(seconds: 12));
+      _items = s.docs.map((d) => <String, dynamic>{...d.data(), '_id': d.id}).toList()
+        ..sort((a, b) {
+          final ta = a['createdAt'] is Timestamp ? (a['createdAt'] as Timestamp).millisecondsSinceEpoch : 0;
+          final tb = b['createdAt'] is Timestamp ? (b['createdAt'] as Timestamp).millisecondsSinceEpoch : 0;
+          return tb.compareTo(ta);
+        });
+    } catch (_) {}
+    if (mounted) setState(() => _loading = false);
+  }
+
+  String _date(dynamic t) {
+    if (t is! Timestamp) return '';
+    final d = t.toDate();
+    return '${d.day.toString().padLeft(2, '0')}/${d.month.toString().padLeft(2, '0')}/${d.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final me = FirebaseAuth.instance.currentUser?.uid ?? '';
+    return Scaffold(
+      appBar: AppBar(title: const Text('আমার স্টোরি আর্কাইভ')),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _items.isEmpty
+              ? Center(child: Text('এখনো কোনো স্টোরি নেই', style: TextStyle(color: cs.outline)))
+              : GridView.builder(
+                  padding: const EdgeInsets.all(8),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, mainAxisSpacing: 6, crossAxisSpacing: 6, childAspectRatio: 0.62),
+                  itemCount: _items.length,
+                  itemBuilder: (_, i) {
+                    final s = _items[i];
+                    final bytes = _bytesOf(s['thumb']);
+                    final g = (s['bg'] as List?)?.map((e) => (e as num).toInt()).toList() ?? kStoryGradients[0];
+                    return InkWell(
+                      onTap: () async {
+                        await Navigator.of(context).push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => _StoryViewer(groups: [for (final x in _items) [x]], start: i, me: me)));
+                        _load();
+                      },
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Stack(fit: StackFit.expand, children: [
+                          if (bytes != null && bytes.isNotEmpty) Image.memory(bytes, fit: BoxFit.cover) else Container(decoration: BoxDecoration(gradient: LinearGradient(colors: [Color(g[0]), Color(g.length > 1 ? g[1] : g[0])])), child: const Icon(Icons.text_fields_rounded, color: Colors.white)),
+                          Positioned(left: 0, right: 0, bottom: 0, child: Container(color: Colors.black54, padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 6), child: Row(children: [
+                            if ('${s['kind']}' == 'video') const Icon(Icons.videocam, color: Colors.white, size: 13),
+                            if ('${s['kind']}' == 'video') const SizedBox(width: 3),
+                            Expanded(child: Text(_date(s['createdAt']), style: const TextStyle(color: Colors.white, fontSize: 10))),
+                          ]))),
+                        ]),
+                      ),
+                    );
+                  },
+                ),
     );
   }
 }

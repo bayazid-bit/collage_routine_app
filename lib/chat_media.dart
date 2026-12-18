@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:gal/gal.dart';
 import 'package:image/image.dart' as img;
 import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
+import 'file_host.dart';
 
 /// Everything is stored inside Firestore (the free plan has no file storage), so one attachment can be at most this big.
 const kMaxFileBytes = 600 * 1024;
@@ -35,6 +37,26 @@ Map<String, Uint8List> prepChatImage(Uint8List bytes) {
   final thumb = Uint8List.fromList(img.encodeJpg(_fit(src, 300), quality: 60));
   return {'full': full, 'thumb': thumb, 'w': Uint8List.fromList([src.width & 255, src.width >> 8]), 'h': Uint8List.fromList([src.height & 255, src.height >> 8])};
 }
+
+/// Background job for hosted pictures: a high-quality version (for the host), a small version that still fits
+/// Firestore (used only if the host is unreachable), and a preview.
+Map<String, Uint8List> prepChatImageHD(Uint8List bytes) {
+  final decoded = img.decodeImage(bytes);
+  if (decoded == null) throw const FormatException('bad image');
+  final src = img.bakeOrientation(decoded);
+  final hd = Uint8List.fromList(img.encodeJpg(_fit(src, 1920), quality: 82));
+  final small = prepChatImage(bytes);
+  return {
+    'hd': hd,
+    'small': small['full']!,
+    'thumb': small['thumb']!,
+    'w': Uint8List.fromList([src.width & 255, src.width >> 8]),
+    'h': Uint8List.fromList([src.height & 255, src.height >> 8]),
+  };
+}
+
+/// If the host cannot be reached, a file up to this size can still go through Firestore.
+const kFirestoreFallbackBytes = 680 * 1024;
 
 /// Background job: centre-crop to a square icon (group pictures).
 Uint8List squareIcon(Uint8List bytes) {
@@ -96,19 +118,26 @@ Future<Uint8List?> fetchChatFile(String chatId, String fileId) async {
 }
 
 /// Opens a document through the phone's share sheet (pick a viewer app, or save it to Drive / Files).
-Future<void> openChatFile(BuildContext context, String chatId, String fileId, String name) async {
+Future<void> openChatFile(BuildContext context, String chatId, String fileId, String name, {String url = ''}) async {
   final m = ScaffoldMessenger.of(context);
-  m.showSnackBar(const SnackBar(content: Text('ফাইল নামানো হচ্ছে...'), duration: Duration(seconds: 2)));
-  final b = await fetchChatFile(chatId, fileId);
-  if (b == null) {
-    m.showSnackBar(const SnackBar(content: Text('ফাইল লোড করা যায়নি।')));
-    return;
-  }
+  m.showSnackBar(const SnackBar(content: Text('ফাইল নামানো হচ্ছে...'), duration: Duration(seconds: 3)));
   try {
-    final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final f = File('${Directory.systemTemp.path}/$safe');
-    await f.writeAsBytes(b, flush: true);
-    await SharePlus.instance.share(ShareParams(files: [XFile(f.path)], subject: name));
+    File? f;
+    if (isHostedUrl(url)) {
+      f = await FileHost.download(url);
+    } else {
+      final b = await fetchChatFile(chatId, fileId);
+      if (b != null) {
+        final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+        f = File('${Directory.systemTemp.path}/$safe');
+        await f.writeAsBytes(b, flush: true);
+      }
+    }
+    if (f == null) {
+      m.showSnackBar(const SnackBar(content: Text('ফাইল লোড করা যায়নি।')));
+      return;
+    }
+    await SharePlus.instance.share(ShareParams(files: [XFile(f.path, name: name)], subject: name));
   } catch (_) {
     m.showSnackBar(const SnackBar(content: Text('ফাইল খোলা যায়নি।')));
   }
@@ -116,8 +145,8 @@ Future<void> openChatFile(BuildContext context, String chatId, String fileId, St
 
 /// Full-screen picture with pinch to zoom and save to gallery.
 class ChatImageViewer extends StatelessWidget {
-  final String chatId, fileId, thumb, tag, caption;
-  const ChatImageViewer({super.key, required this.chatId, required this.fileId, required this.thumb, required this.tag, this.caption = ''});
+  final String chatId, fileId, thumb, tag, caption, url;
+  const ChatImageViewer({super.key, required this.chatId, required this.fileId, required this.thumb, required this.tag, this.caption = '', this.url = ''});
 
   Uint8List? _t() {
     try {
@@ -128,57 +157,155 @@ class ChatImageViewer extends StatelessWidget {
     }
   }
 
+  Future<void> _save(BuildContext context, Uint8List? legacy) async {
+    final m = ScaffoldMessenger.of(context);
+    try {
+      Uint8List? b = legacy;
+      if (b == null && isHostedUrl(url)) {
+        final f = await FileHost.download(url);
+        b = f == null ? null : await f.readAsBytes();
+      }
+      if (b == null) throw Exception('no data');
+      await Gal.putImageBytes(b, album: 'RGC Routine');
+      m.showSnackBar(const SnackBar(content: Text('গ্যালারিতে সেভ হয়েছে।')));
+    } catch (_) {
+      m.showSnackBar(const SnackBar(content: Text('সেভ করা যায়নি।')));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = _t();
+    final hosted = isHostedUrl(url);
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, elevation: 0),
       body: FutureBuilder<Uint8List?>(
-        future: fetchChatFile(chatId, fileId),
+        future: hosted ? Future<Uint8List?>.value(null) : fetchChatFile(chatId, fileId),
         builder: (context, snap) {
-          final full = snap.data;
+          final legacy = snap.data;
+          Widget pic;
+          if (hosted) {
+            pic = Image.network(
+              url,
+              fit: BoxFit.contain,
+              loadingBuilder: (c, child, p) {
+                if (p == null) return child;
+                return Stack(alignment: Alignment.center, children: [
+                  if (t != null) Image.memory(t, fit: BoxFit.contain),
+                  CircularProgressIndicator(value: p.expectedTotalBytes == null ? null : p.cumulativeBytesLoaded / p.expectedTotalBytes!),
+                ]);
+              },
+              errorBuilder: (_, __, ___) => t != null ? Image.memory(t, fit: BoxFit.contain) : const Icon(Icons.broken_image, color: Colors.white54, size: 60),
+            );
+          } else {
+            pic = legacy != null ? Image.memory(legacy, fit: BoxFit.contain) : (t != null ? Image.memory(t, fit: BoxFit.contain) : const SizedBox());
+          }
           return Column(children: [
-            Expanded(
-              child: Center(
-                child: Hero(
-                  tag: tag,
-                  child: InteractiveViewer(
-                    maxScale: 6,
-                    child: full != null
-                        ? Image.memory(full, fit: BoxFit.contain)
-                        : (t != null ? Image.memory(t, fit: BoxFit.contain) : const SizedBox()),
-                  ),
-                ),
-              ),
-            ),
-            if (snap.connectionState != ConnectionState.done) const LinearProgressIndicator(minHeight: 2),
-            if (caption.isNotEmpty)
-              Container(width: double.infinity, color: Colors.black87, padding: const EdgeInsets.all(12), child: Text(caption, style: const TextStyle(color: Colors.white))),
+            Expanded(child: Center(child: Hero(tag: tag, child: InteractiveViewer(maxScale: 6, child: pic)))),
+            if (!hosted && snap.connectionState != ConnectionState.done) const LinearProgressIndicator(minHeight: 2),
+            if (caption.isNotEmpty) Container(width: double.infinity, color: Colors.black87, padding: const EdgeInsets.all(12), child: Text(caption, style: const TextStyle(color: Colors.white))),
             SafeArea(
               top: false,
               child: Padding(
                 padding: const EdgeInsets.all(8),
-                child: TextButton.icon(
-                  onPressed: full == null
-                      ? null
-                      : () async {
-                          final m = ScaffoldMessenger.of(context);
-                          try {
-                            await Gal.putImageBytes(full, album: 'RGC Routine');
-                            m.showSnackBar(const SnackBar(content: Text('গ্যালারিতে সেভ হয়েছে।')));
-                          } catch (_) {
-                            m.showSnackBar(const SnackBar(content: Text('সেভ করা যায়নি।')));
-                          }
-                        },
-                  icon: const Icon(Icons.download_rounded, color: Colors.white),
-                  label: const Text('সেভ করুন', style: TextStyle(color: Colors.white)),
-                ),
+                child: TextButton.icon(onPressed: () => _save(context, legacy), icon: const Icon(Icons.download_rounded, color: Colors.white), label: const Text('সেভ করুন', style: TextStyle(color: Colors.white))),
               ),
             ),
           ]);
         },
       ),
+    );
+  }
+}
+
+/// Plays a chat video from the host, with play/pause, a seek bar and a mute button (sound is ON by default).
+class ChatVideoPage extends StatefulWidget {
+  final String url, title;
+  const ChatVideoPage({super.key, required this.url, this.title = ''});
+  @override
+  State<ChatVideoPage> createState() => _ChatVideoPageState();
+}
+
+class _ChatVideoPageState extends State<ChatVideoPage> {
+  VideoPlayerController? _c;
+  bool _muted = false, _err = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!isHostedUrl(widget.url)) {
+      _err = true;
+      return;
+    }
+    final c = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+    _c = c;
+    c.initialize().then((_) {
+      if (!mounted) return;
+      setState(() {});
+      c.play();
+    }).catchError((_) {
+      if (mounted) setState(() => _err = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _c?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final m = ScaffoldMessenger.of(context);
+    m.showSnackBar(const SnackBar(content: Text('ভিডিও নামানো হচ্ছে...'), duration: Duration(seconds: 2)));
+    final f = await FileHost.download(widget.url);
+    if (f == null) {
+      m.showSnackBar(const SnackBar(content: Text('ভিডিও নামানো যায়নি।')));
+      return;
+    }
+    try {
+      await Gal.putVideo(f.path, album: 'RGC Routine');
+      m.showSnackBar(const SnackBar(content: Text('গ্যালারিতে সেভ হয়েছে।')));
+    } catch (_) {
+      m.showSnackBar(const SnackBar(content: Text('সেভ করা যায়নি।')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _c;
+    final ready = c != null && c.value.isInitialized;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white, elevation: 0, actions: [IconButton(onPressed: ready ? _save : null, icon: const Icon(Icons.download_rounded))]),
+      body: _err
+          ? const Center(child: Text('ভিডিও চালানো যায়নি।', style: TextStyle(color: Colors.white70)))
+          : !ready
+              ? const Center(child: CircularProgressIndicator())
+              : Column(children: [
+                  Expanded(child: Center(child: AspectRatio(aspectRatio: c.value.aspectRatio, child: VideoPlayer(c)))),
+                  VideoProgressIndicator(c, allowScrubbing: true, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
+                  SafeArea(
+                    top: false,
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      IconButton(
+                        iconSize: 40,
+                        color: Colors.white,
+                        onPressed: () => setState(() => c.value.isPlaying ? c.pause() : c.play()),
+                        icon: Icon(c.value.isPlaying ? Icons.pause_circle_filled : Icons.play_circle_fill),
+                      ),
+                      const SizedBox(width: 12),
+                      IconButton(
+                        color: Colors.white,
+                        onPressed: () {
+                          setState(() => _muted = !_muted);
+                          c.setVolume(_muted ? 0 : 1);
+                        },
+                        icon: Icon(_muted ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+                      ),
+                    ]),
+                  ),
+                ]),
     );
   }
 }
@@ -215,6 +342,23 @@ class VoicePlayer {
     }
   }
 
+  static Future<void> toggleUrl(String id, String url) async {
+    _wire();
+    if (current.value == id) {
+      await stop();
+      return;
+    }
+    if (!isHostedUrl(url)) return;
+    try {
+      current.value = id;
+      await _p.stop();
+      await _p.setReleaseMode(ReleaseMode.stop);
+      await _p.play(UrlSource(url));
+    } catch (_) {
+      current.value = null;
+    }
+  }
+
   static Future<void> stop() async {
     try {
       await _p.stop();
@@ -228,7 +372,8 @@ class VoiceBubble extends StatefulWidget {
   final String id, chatId;
   final int seconds;
   final Color color;
-  const VoiceBubble({super.key, required this.id, required this.chatId, required this.seconds, required this.color});
+  final String url;
+  const VoiceBubble({super.key, required this.id, required this.chatId, required this.seconds, required this.color, this.url = ''});
   @override
   State<VoiceBubble> createState() => _VoiceBubbleState();
 }
@@ -240,6 +385,10 @@ class _VoiceBubbleState extends State<VoiceBubble> {
     if (_loading) return;
     if (VoicePlayer.current.value == widget.id) {
       await VoicePlayer.stop();
+      return;
+    }
+    if (isHostedUrl(widget.url)) {
+      await VoicePlayer.toggleUrl(widget.id, widget.url);
       return;
     }
     setState(() => _loading = true);

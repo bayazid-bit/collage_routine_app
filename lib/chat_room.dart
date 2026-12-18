@@ -10,11 +10,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:record/record.dart';
+import 'package:video_compress/video_compress.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'analytics.dart';
 import 'chat.dart';
 import 'notifications.dart';
+import 'file_host.dart';
 import 'profiles.dart';
+import 'story_kit.dart';
 
 String _dataUri(Uint8List b, String mime) => 'data:$mime;base64,${base64Encode(b)}';
 
@@ -92,6 +95,8 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   Map<String, dynamic>? _replyTo;
   String? _replyId;
   bool _showDown = false, _hasText = false, _uploading = false;
+  double? _uploadProgress;
+  int _progAt = 0;
   Set<String> _hidden = {};
   int _clearedAt = 0;
   int _lastReadWrite = 0;
@@ -143,6 +148,13 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     _beat();
     _beatTimer = Timer.periodic(const Duration(seconds: 60), (_) => _beat());
     _pollTimer = Timer.periodic(const Duration(seconds: 30), (_) => _pollPeer());
+  }
+
+  void _progress(double p) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _progAt < 200 && p < 1) return;
+    _progAt = now;
+    if (mounted) setState(() => _uploadProgress = p.clamp(0.0, 1.0).toDouble());
   }
 
   void _prefChanged() {
@@ -312,14 +324,33 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     Map<String, dynamic> extra = const {},
     List<String> mentions = const [],
     Uint8List? file,
+    File? bigFile,
+    Uint8List? fallback,
+    String fileName = 'file',
     String mime = 'application/octet-stream',
   }) async {
     final myName = (await ProfileService.mine()).name;
     final db = FirebaseFirestore.instance;
     final msg = _ref.collection('messages').doc();
+    String? url;
+    Uint8List? inline; // used only if the file host cannot be reached
+    if (bigFile != null || file != null) {
+      if (mounted) setState(() => _uploadProgress = 0.01);
+      url = bigFile != null
+          ? await FileHost.uploadFile(bigFile, name: fileName, onProgress: _progress)
+          : await FileHost.uploadBytes(file!, fileName, onProgress: _progress);
+      if (mounted) setState(() => _uploadProgress = null);
+      if (url == null) {
+        inline = fallback ?? file;
+        if (inline == null || inline.length > kFirestoreFallbackBytes) {
+          if (mounted) chatSay(context, 'ফাইল আপলোড হয়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।');
+          return false;
+        }
+      }
+    }
     final rText = '${_replyTo?['text'] ?? ''}';
     final rType = '${_replyTo?['type'] ?? 'text'}';
-    final rShort = rText.isNotEmpty ? (rText.length > 90 ? rText.substring(0, 90) : rText) : (rType == 'image' ? '📷 ছবি' : rType == 'voice' ? '🎤 ভয়েস মেসেজ' : rType == 'file' ? '📎 ফাইল' : '');
+    final rShort = rText.isNotEmpty ? (rText.length > 90 ? rText.substring(0, 90) : rText) : (rType == 'image' ? '📷 ছবি' : rType == 'video' ? '🎬 ভিডিও' : rType == 'voice' ? '🎤 ভয়েস মেসেজ' : rType == 'file' ? '📎 ফাইল' : '');
     final b = db.batch();
     b.set(msg, {
       'from': _me,
@@ -330,15 +361,16 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       if (mentions.isNotEmpty) 'mentions': mentions,
       if (_replyId != null) ...{'replyId': _replyId, 'replyFrom': '${_replyTo?['fromName'] ?? ''}', 'replyText': rShort},
       ...extra,
+      if (url != null) 'url': url,
       'reactions': {},
     });
-    if (file != null) {
-      b.set(_ref.collection('files').doc(msg.id), {'data': _dataUri(file, mime), 'uid': _me});
+    if (inline != null) {
+      b.set(_ref.collection('files').doc(msg.id), {'data': _dataUri(inline, mime), 'uid': _me});
     }
     final last = preview.isNotEmpty ? preview : (text.length > 80 ? text.substring(0, 80) : text);
     b.update(_ref, {'lastMessage': last, 'lastSender': _me, 'lastTime': FieldValue.serverTimestamp(), 'typing.$_me': 0});
     var ok = true;
-    if (file != null) {
+    if (inline != null) {
       try {
         await b.commit().timeout(const Duration(seconds: 40));
       } on TimeoutException {
@@ -407,7 +439,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     var failed = 0;
     for (final raw in list.take(5)) {
       try {
-        final p = await compute(prepChatImage, raw);
+        final p = await compute(prepChatImageHD, raw);
         final caption = _ctl.text.trim();
         if (caption.isNotEmpty) {
           _ctl.clear();
@@ -419,7 +451,9 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           text: caption,
           preview: caption.isNotEmpty ? '📷 $caption' : '📷 ছবি',
           extra: {'thumb': _dataUri(p['thumb']!, 'image/jpeg'), 'w': w, 'h': h},
-          file: p['full'],
+          file: p['hd'],
+          fallback: p['small'],
+          fileName: 'photo.jpg',
           mime: 'image/jpeg',
         );
         if (!ok) failed++;
@@ -458,19 +492,65 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       final List list = r == null ? [] : (r as List);
       if (list.isEmpty) return;
       final PlatformFile f = list.first as PlatformFile;
-      final Uint8List bytes = await f.readAsBytes();
-      if (bytes.length > kMaxFileBytes) {
-        if (mounted) chatSay(context, 'ফাইল ${fileSizeText(kMaxFileBytes)} এর বেশি বড়। ছোট করে (compress) দিন।');
+      if (f.size > kMaxHostedBytes) {
+        if (mounted) chatSay(context, 'ফাইল ${fileSizeText(kMaxHostedBytes)} এর বেশি বড়।');
         return;
       }
       setState(() => _uploading = true);
-      await _sendRaw(type: 'file', preview: '📎 ${f.name}', extra: {'fileName': f.name, 'size': bytes.length}, file: bytes);
+      final String? path = f.path;
+      if (path != null) {
+        await _sendRaw(type: 'file', preview: '📎 ${f.name}', extra: {'fileName': f.name, 'size': f.size}, bigFile: File(path), fileName: f.name);
+      } else {
+        final Uint8List bytes = await f.readAsBytes();
+        await _sendRaw(type: 'file', preview: '📎 ${f.name}', extra: {'fileName': f.name, 'size': bytes.length}, file: bytes, fileName: f.name);
+      }
       if (mounted) setState(() => _uploading = false);
       _toBottom();
     } catch (_) {
       if (mounted) {
         setState(() => _uploading = false);
         chatSay(context, 'ফাইল পাঠানো যায়নি।');
+      }
+    }
+  }
+
+  Future<void> _pickVideo(ImageSource src) async {
+    if (!_canSend) return;
+    try {
+      final x = await ImagePicker().pickVideo(source: src, maxDuration: const Duration(minutes: 10));
+      if (x == null) return;
+      var f = File(x.path);
+      setState(() => _uploading = true);
+      if (await f.length() > 60 * 1024 * 1024) {
+        if (mounted) chatSay(context, 'ভিডিও ছোট করা হচ্ছে, একটু অপেক্ষা করুন...');
+        final info = await VideoCompress.compressVideo(f.path, quality: VideoQuality.MediumQuality, includeAudio: true, deleteOrigin: false);
+        final c = info?.file;
+        if (c == null) throw Exception('compress');
+        f = c;
+      }
+      final size = await f.length();
+      if (size > kMaxHostedBytes) {
+        if (mounted) {
+          setState(() => _uploading = false);
+          chatSay(context, 'ভিডিও অনেক বড় (সর্বোচ্চ ${fileSizeText(kMaxHostedBytes)})।');
+        }
+        return;
+      }
+      var thumb = '';
+      try {
+        final Uint8List? tb = await VideoCompress.getByteThumbnail(x.path, quality: 50);
+        if (tb != null && tb.isNotEmpty) {
+          final t = await compute(prepStoryThumb, tb);
+          if (t.isNotEmpty) thumb = _dataUri(t, 'image/jpeg');
+        }
+      } catch (_) {}
+      await _sendRaw(type: 'video', preview: '🎬 ভিডিও', extra: {'thumb': thumb, 'size': size}, bigFile: f, fileName: 'video.mp4');
+      if (mounted) setState(() => _uploading = false);
+      _toBottom();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _uploading = false);
+        chatSay(context, 'ভিডিও পাঠানো যায়নি।');
       }
     }
   }
@@ -499,13 +579,15 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              Wrap(alignment: WrapAlignment.spaceEvenly, spacing: 8, runSpacing: 6, children: [
                 item(Icons.photo_library_rounded, const Color(0xFF7C4DFF), 'গ্যালারি', _pickGallery),
                 item(Icons.photo_camera_rounded, const Color(0xFFE91E63), 'ক্যামেরা', _pickCamera),
+                item(Icons.videocam_rounded, const Color(0xFFFF9800), 'ভিডিও', () => _pickVideo(ImageSource.gallery)),
+                item(Icons.video_camera_back_rounded, const Color(0xFFF44336), 'ভিডিও তুলুন', () => _pickVideo(ImageSource.camera)),
                 item(Icons.insert_drive_file_rounded, const Color(0xFF2196F3), 'ফাইল', _pickDocument),
               ]),
               const SizedBox(height: 6),
-              Text('ফাইল সর্বোচ্চ ${fileSizeText(kMaxFileBytes)} (পিডিএফ, ডক, ছবি ইত্যাদি)', style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline)),
+              Text('ফাইল ও ভিডিও সর্বোচ্চ ${fileSizeText(kMaxHostedBytes)}। লিংক পেলে যে কেউ ফাইল খুলতে পারে।', style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline)),
             ]),
           ),
         );
@@ -562,7 +644,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
         return;
       }
       setState(() => _uploading = true);
-      await _sendRaw(type: 'voice', preview: '🎤 ভয়েস মেসেজ', extra: {'dur': sec}, file: b, mime: 'audio/mp4');
+      await _sendRaw(type: 'voice', preview: '🎤 ভয়েস মেসেজ', extra: {'dur': sec}, file: b, fileName: 'voice.m4a', mime: 'audio/mp4');
       if (mounted) setState(() => _uploading = false);
       _toBottom();
     } catch (_) {
@@ -624,6 +706,8 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
   }
 
   void _deleteForAll(QueryDocumentSnapshot<Map<String, dynamic>> d) {
+    final hosted = '${d.data()['url'] ?? ''}';
+    if (hosted.isNotEmpty) FileHost.delete(hosted); // only works if a Catbox userhash is set
     d.reference.update({'deleted': true, 'text': '', 'thumb': FieldValue.delete()}).then((_) {}, onError: (_) {});
     _ref.collection('files').doc(d.id).delete().then((_) {}, onError: (_) {});
   }
@@ -790,7 +874,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       final tag = 'img_${d.id}';
       return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
         GestureDetector(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatImageViewer(chatId: widget.chatId, fileId: d.id, thumb: thumb, tag: tag, caption: text))),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatImageViewer(chatId: widget.chatId, fileId: d.id, thumb: thumb, tag: tag, caption: text, url: '${m['url'] ?? ''}'))),
           child: Hero(
             tag: tag,
             child: ClipRRect(
@@ -805,7 +889,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     if (type == 'file') {
       final name = '${m['fileName'] ?? 'ফাইল'}';
       return InkWell(
-        onTap: () => openChatFile(context, widget.chatId, d.id, name),
+        onTap: () => openChatFile(context, widget.chatId, d.id, name, url: '${m['url'] ?? ''}'),
         borderRadius: BorderRadius.circular(10),
         child: SizedBox(
           width: 230,
@@ -822,8 +906,34 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
         ),
       );
     }
+    if (type == 'video') {
+      final tb = _bytes(m['thumb']);
+      return GestureDetector(
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => ChatVideoPage(url: '${m['url'] ?? ''}'))),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(13),
+          child: SizedBox(
+            width: 230,
+            height: 150,
+            child: Stack(fit: StackFit.expand, children: [
+              tb == null ? Container(color: Colors.black87) : Image.memory(tb, fit: BoxFit.cover, gaplessPlayback: true),
+              Center(child: Container(padding: const EdgeInsets.all(10), decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle), child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 36))),
+              Positioned(
+                left: 8,
+                bottom: 6,
+                child: Row(children: [
+                  const Icon(Icons.videocam, color: Colors.white70, size: 14),
+                  const SizedBox(width: 4),
+                  Text(fileSizeText(((m['size'] as num?) ?? 0).toInt()), style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      );
+    }
     if (type == 'voice') {
-      return VoiceBubble(id: d.id, chatId: widget.chatId, seconds: ((m['dur'] as num?) ?? 1).toInt(), color: mine ? cs.primary : cs.secondary);
+      return VoiceBubble(id: d.id, chatId: widget.chatId, seconds: ((m['dur'] as num?) ?? 1).toInt(), color: mine ? cs.primary : cs.secondary, url: '${m['url'] ?? ''}');
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
       if (m['storyThumb'] != null) ...[
@@ -857,7 +967,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
     final bg = mine ? cs.primaryContainer : cs.surfaceContainerHigh;
     final fg = mine ? cs.onPrimaryContainer : cs.onSurface;
     final font = ChatPrefs.fontScale.value;
-    final isMedia = '${m['type']}' == 'image' && m['deleted'] != true;
+    final isMedia = ('${m['type']}' == 'image' || '${m['type']}' == 'video') && m['deleted'] != true;
     final counts = _reactionCounts(m);
     final width = MediaQuery.of(context).size.width;
 
@@ -998,7 +1108,7 @@ class _ChatPageState extends State<ChatPage> with WidgetsBindingObserver {
       child: CircleAvatar(radius: 24, backgroundColor: cs.primary, child: const Icon(Icons.send_rounded, color: Colors.white, size: 22)),
     );
     return Column(mainAxisSize: MainAxisSize.min, children: [
-      if (_uploading) const LinearProgressIndicator(minHeight: 2),
+      if (_uploading || _uploadProgress != null) LinearProgressIndicator(minHeight: 3, value: _uploadProgress),
       if (_replyId != null)
         Container(
           color: cs.surfaceContainerHigh,

@@ -165,11 +165,17 @@ class MusicService {
 class StoryAudio {
   static final AudioPlayer _p = AudioPlayer();
 
-  static Future<void> play(String url, {bool loop = true, int start = 0}) async {
+  static Future<void> play(String url, {bool loop = true, int start = 0, double volume = 1.0}) async {
     try {
       await _p.stop();
       await _p.setReleaseMode(loop ? ReleaseMode.loop : ReleaseMode.stop);
-      await _p.play(UrlSource(url), position: start > 0 ? Duration(seconds: start) : null);
+      await _p.play(UrlSource(url), volume: volume, position: start > 0 ? Duration(seconds: start) : null);
+    } catch (_) {}
+  }
+
+  static Future<void> setVolume(double v) async {
+    try {
+      await _p.setVolume(v);
     } catch (_) {}
   }
 

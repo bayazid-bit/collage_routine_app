@@ -1193,13 +1193,20 @@ async function noteviews() {
 
 /* ---------- Insights: who uses the app, how often, and what they use ---------- */
 async function insights() {
-  const [uSnap, dSnap, oSnap] = await Promise.all([
-    getDocs(collection(db, "users")),
-    getDocs(query(collection(db, "analytics_daily"), orderBy(documentId(), "desc"), limit(30))),
-    getDocs(query(collection(db, "app_opens"), orderBy("time", "desc"), limit(800))),
+  // Each source loads on its own, so one failing query cannot break the whole page. Errors are shown at the top.
+  const warn = [];
+  const safe = async (label, fn, fallback) => {
+    try { return await fn(); } catch (e) { warn.push(label + ": " + (e.code || "") + " " + (e.message || e)); return fallback; }
+  };
+  const dayKeys = [];
+  for (let i = 29; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); dayKeys.push(ymd(d)); }
+  const [uSnap, dayDocs, oSnap] = await Promise.all([
+    safe("users", () => getDocs(collection(db, "users")), { docs: [], size: 0 }),
+    safe("daily statistics", () => Promise.all(dayKeys.map((k) => getDoc(doc(db, "analytics_daily", k)))), []),
+    safe("app opens", () => getDocs(query(collection(db, "app_opens"), orderBy("time", "desc"), limit(800))), { docs: [], size: 0 }),
   ]);
   const users = uSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  const days = dSnap.docs.map((d) => ({ day: d.id, ...(d.data().counts || {}) })).reverse();
+  const days = dayDocs.map((s2, i) => ({ day: dayKeys[i], ...((s2.exists() && s2.data().counts) || {}) }));
   const now = Date.now(), DAY = 864e5;
   const seenAgo = (u) => { const t = toDate(u.lastSeen); return t ? (now - t.getTime()) / DAY : 9999; };
   const act = (n) => users.filter((u) => seenAgo(u) <= n).length;
@@ -1231,6 +1238,7 @@ async function insights() {
   const newWeek = days.slice(-7).reduce((a, d) => a + (d.new_installs || 0), 0);
 
   view.innerHTML = `
+    ${warn.length ? '<div class="card" style="border-color:#f59e0b;margin-bottom:14px"><b>Some data could not be loaded:</b><br>' + warn.map((w) => esc(w)).join("<br>") + '<br><span class="muted">If a message contains a link that starts with https://console.firebase.google.com, open it once and click Create index.</span></div>' : ""}
     <div class="grid4">
       ${stat("Total users", users.length, "signed in at least once")}
       ${stat("Active today", dau, "seen in the last 24 hours")}
